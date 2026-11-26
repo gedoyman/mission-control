@@ -10,8 +10,18 @@
  *             menerima tugas) dan terjadi < working_window detik lalu
  *   selesai = pesan terakhir adalah jawaban akhir agent, < done_window lalu
  *   idle    = tidak ada aktivitas baru
+ *   mati    = gateway profile berhenti / proses Hermes tidak berjalan
  */
 require __DIR__ . '/auth.php';
+
+// Cadangan kalau modul php-mbstring belum terpasang
+if (!function_exists('mb_strlen')) {
+    function mb_strlen($s) { return preg_match_all('/./us', $s); }
+    function mb_substr($s, $start, $len) {
+        preg_match_all('/./us', $s, $m);
+        return implode('', array_slice($m[0], $start, $len));
+    }
+}
 
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
@@ -25,6 +35,9 @@ session_write_close(); // jangan kunci session selama membaca database
 
 $now = microtime(true);
 $out = ['time' => $now, 'agents' => []];
+$detectOff = $config['detect_off'] ?? true;
+$hermesAlive = $detectOff ? hermes_process_alive() : null;   // true / false / null (tidak bisa dicek)
+$out['hermes_process'] = $hermesAlive;
 
 foreach ($config['agents'] as $id => $agent) {
     $useDemo = $config['demo'] || !is_file($agent['db']);
@@ -32,6 +45,20 @@ foreach ($config['agents'] as $id => $agent) {
         $data = $useDemo ? demo_agent($id, $now) : read_agent($agent['db'], $now, $config);
     } catch (Throwable $e) {
         $data = ['status' => 'error', 'error' => $e->getMessage()];
+    }
+
+    // Cek apakah agent "mati" (gateway berhenti)
+    if (!$useDemo && $detectOff) {
+        $gw = gateway_state(dirname($agent['db']));
+        $data['gateway'] = $gw;
+        $offStates = ['stopped', 'stopping', 'startup_failed', 'exited', 'exit', 'crashed', 'failed', 'dead'];
+        if ($hermesAlive === false) {
+            $data['status'] = 'mati';
+            $data['note']   = 'Proses Hermes tidak berjalan di VPS';
+        } elseif ($gw && in_array(strtolower((string)$gw['state']), $offStates, true)) {
+            $data['status'] = 'mati';
+            $data['note']   = 'Gateway profile berhenti (' . $gw['state'] . ')';
+        }
     }
     $out['agents'][] = array_merge([
         'id'    => $id,
@@ -189,6 +216,42 @@ function short(string $s, int $n): string {
 
 
 /* =============================================================
+ *  Deteksi "mati"
+ * ============================================================= */
+
+// Baca status gateway yang ditulis Hermes di folder profile
+function gateway_state(string $profileDir): ?array {
+    foreach (['gateway_state.json', 'runtime_status.json'] as $f) {
+        $p = $profileDir . '/' . $f;
+        if (!is_readable($p)) continue;
+        $j = json_decode((string)@file_get_contents($p), true);
+        if (!is_array($j)) continue;
+        $state = $j['gateway_state'] ?? $j['state'] ?? $j['status'] ?? null;
+        if (is_array($state)) $state = $state['state'] ?? null;
+        return ['file' => $f, 'state' => $state, 'updated' => @filemtime($p)];
+    }
+    return null;
+}
+
+// Apakah ada proses Hermes yang berjalan di VPS (termasuk di dalam Docker)?
+// true = ada, false = tidak ada, null = tidak bisa dicek
+function hermes_process_alive(): ?bool {
+    $readable = 0;
+    foreach (glob('/proc/[0-9]*/cmdline') ?: [] as $f) {
+        $cmd = @file_get_contents($f);
+        if ($cmd === false || $cmd === '') continue;
+        $readable++;
+        $cmd = strtolower(str_replace("\0", ' ', $cmd));
+        if (str_contains($cmd, 'hermes') && !str_contains($cmd, 'mission-control')
+            && (str_contains($cmd, 'gateway') || str_contains($cmd, 'hermes_cli') || str_contains($cmd, 'bin/hermes'))) {
+            return true;
+        }
+    }
+    return $readable >= 10 ? false : null;
+}
+
+
+/* =============================================================
  *  DATA DEMO — simulasi alur kerja 120 detik:
  *  orchestrator memecah brief -> researcher riset -> creator menulis
  *  -> orchestrator mengecek -> selesai
@@ -204,7 +267,8 @@ function demo_agent(string $id, float $now): array {
         'researcher'   => [[0, 15, 'idle', null, null],
                            [15, 55, 'kerja', 'Mencari sumber', 'web_search'],
                            [55, 120, 'selesai', 'Rangkuman riset terkirim', null]],
-        'creator'      => [[0, 55, 'idle', 'Menunggu bahan riset', null],
+        'creator'      => [[0, 12, 'mati', 'Gateway berhenti (demo)', null],
+                           [12, 55, 'idle', 'Menunggu bahan riset', null],
                            [55, 95, 'kerja', 'Menulis draft', 'write_file'],
                            [95, 120, 'selesai', 'Draft terkirim', null]],
     ];
