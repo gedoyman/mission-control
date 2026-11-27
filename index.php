@@ -104,7 +104,8 @@ $loggedIn = mc_is_logged_in($config);
       <div class="chip"><span class="dot mati"></span>Mati <b id="c-mati">0</b></div>
       <div class="chip btn" data-room="kerja">💻 Kerja</div>
       <div class="chip btn" data-room="santai">🎮 Santai</div>
-      <div class="chip btn" data-room="pantry">☕ Pantry</div>
+      <div class="chip btn" data-room="pantry">🍽️ Ruang Makan</div>
+      <div class="chip btn" data-room="resepsionis">🛎️ Resepsionis</div>
       <div class="chip btn" data-room="tidur">🛏️ Tidur</div>
       <div class="chip btn" data-room="parkir">🇮🇩 Parkir</div>
       <div class="chip btn" data-room="all">Semua</div>
@@ -134,15 +135,18 @@ const AGENTS = <?= json_encode($agentsForJs, JSON_UNESCAPED_UNICODE) ?>;
 const N = AGENTS.length;
 const STATUS_COLOR = { idle: 0x8b96a5, kerja: 0xffb020, selesai: 0x2fd27a, error: 0xff5c5c, mati: 0x6b7cff };
 const STATUS_LABEL = { idle: 'Idle', kerja: 'Sedang kerja', selesai: 'Selesai', error: 'Error', mati: 'Mati · tidur' };
-const ROOM_LABEL = { kerja: 'Ruang Kerja', santai: 'Ruang Santai', pantry: 'Pantry', tidur: 'Ruang Tidur' };
+const ROOM_LABEL = { kerja: 'Ruang Kerja', santai: 'Ruang Game (Santai)', pantry: 'Ruang Makan (Pantry)',
+                     tidur: 'Ruang Tidur', bakso: 'Beli bakso di parkiran' };
 
-// Agent idle/selesai bergantian antara Ruang Santai dan Pantry tiap sekian detik
+// Agent idle/selesai bergiliran: ruang game -> ruang makan -> beli bakso, tiap sekian detik.
+// Tiap agent punya jadwal berbeda supaya tidak selalu bergerombol.
 const LEISURE_SWAP_SEC = 180;
+const LEISURE_SPOTS = ['santai', 'pantry', 'bakso'];
 function roomFor(status, i) {
   if (status === 'kerja' || status === 'error') return 'kerja';
   if (status === 'mati') return 'tidur';
-  const slot = Math.floor(Date.now() / 1000 / LEISURE_SWAP_SEC + i * 0.37);
-  return slot % 2 ? 'pantry' : 'santai';
+  const slot = Math.floor(Date.now() / 1000 / LEISURE_SWAP_SEC + i * 0.37 + i);
+  return LEISURE_SPOTS[slot % LEISURE_SPOTS.length];
 }
 
 /* =========================================================
@@ -154,8 +158,10 @@ function roomFor(status, i) {
  *   z=-6  ├──── D3 ──────┼──── D4 ──────┤
  *         │ RUANG SANTAI │   PANTRY     │
  *         │           D2 ↔              │
- *   z=4   └──────────────┴─ pintu utama ┘
- *               PARKIRAN + BENDERA
+ *   z=4   └──── D5 ──┬───────┬── D6 ─────┘
+ *         🇮🇩         │RESEPSI│
+ *   z=10             └─ D7 ──┘
+ *          PARKIRAN (2 mobil, 3 motor) + GEROBAK BAKSO
  *        x=-16          x=0           x=16
  * ========================================================= */
 
@@ -182,12 +188,13 @@ controls.maxPolarAngle = Math.PI / 2.1;
 controls.minDistance = 4; controls.maxDistance = 70;
 
 const VIEWS = {
-  all:    { pos: [0, 30, 34],    target: [0, 0, -3] },
+  all:    { pos: [0, 34, 42],    target: [0, 0, -1] },
   kerja:  { pos: [-8, 11, -0.5], target: [-8, 0.8, -11] },
   tidur:  { pos: [8, 11, -0.5],  target: [8, 0.8, -12] },
   santai: { pos: [-8, 11, 9],    target: [-8, 0.8, -1.5] },
   pantry: { pos: [8, 11, 9],     target: [8, 0.8, -2] },
-  parkir: { pos: [2, 9, 25],     target: [0, 1.5, 10] },
+  resepsionis: { pos: [0, 8, 17], target: [0, 0.8, 6.5] },
+  parkir: { pos: [3, 9, 27],     target: [1, 1, 14.5] },
 };
 camera.position.set(...VIEWS.all.pos); controls.target.set(...VIEWS.all.target);
 
@@ -290,13 +297,28 @@ wallZ(-16, -16, 4);                    // kiri
 wallZ(16, -16, 4);                     // kanan
 wallZ(0, -16, 4, [-9, 1.5]);           // sekat tengah: pintu D1 & D2
 wallX(-6, -16, 16, [-3, 3]);           // sekat depan-belakang: pintu D3 & D4
-// dinding depan: kaca, dengan pintu utama di pantry
+// Dinding kaca rendah (supaya isi ruangan tetap terlihat dari kamera)
 const glass = new THREE.MeshStandardMaterial({ color: 0xbfe3ff, transparent: true, opacity: 0.18, roughness: .1 });
-wallX(4, -16, 16, [9], 0.45, wallTrim);
-[[-16, -0.0], [0, 8.2], [9.8, 16]].forEach(([a, b]) => {
-  const pane = new THREE.Mesh(new THREE.BoxGeometry(b - a, 1.25, 0.06), glass);
-  pane.position.set((a + b) / 2, 1.08, 4); scene.add(pane);
-});
+function glassWallX(z, x1, x2, gaps) {
+  wallX(z, x1, x2, gaps, 0.45, wallTrim);
+  let cur = x1;
+  [...gaps].sort((a, b) => a - b).concat([x2 + GAP / 2]).forEach(g => {
+    const end = Math.min(g - GAP / 2, x2);
+    if (end - cur > 0.01) { const pane = new THREE.Mesh(new THREE.BoxGeometry(end - cur, 1.25, 0.06), glass);
+      pane.position.set((cur + end) / 2, 1.08, z); scene.add(pane); }
+    cur = g + GAP / 2;
+  });
+}
+function glassWallZ(x, z1, z2) {
+  wallZ(x, z1, z2, [], 0.45, wallTrim);
+  const pane = new THREE.Mesh(new THREE.BoxGeometry(0.06, 1.25, z2 - z1), glass);
+  pane.position.set(x, 1.08, (z1 + z2) / 2); scene.add(pane);
+}
+glassWallX(4, -16, 16, [-3, 3]);       // depan gedung: pintu D5 (ke santai) & D6 (ke ruang makan)
+// Ruang resepsionis menempel di depan gedung: x[-6,6], z[4,10]
+glassWallX(10, -6, 6, [0]);            // pintu utama D7
+glassWallZ(-6, 4, 10);
+glassWallZ(6, 4, 10);
 
 /* Pintu: daun pintu berputar terbuka saat ada agent yang lewat */
 const doors = [];
@@ -320,16 +342,22 @@ const DOORS = {
   D2: { c: [0, 1.5], side: { santai: [-1.2, 1.5], pantry: [1.2, 1.5] }, obj: door(0, 1.5, 'z') },
   D3: { c: [-3, -6], side: { kerja: [-3, -7.2], santai: [-3, -4.8] }, obj: door(-3, -6, 'x') },
   D4: { c: [3, -6],  side: { tidur: [3, -7.2], pantry: [3, -4.8] }, obj: door(3, -6, 'x') },
+  D5: { c: [-3, 4],  side: { santai: [-3, 2.8], resepsionis: [-3, 5.2] }, obj: door(-3, 4, 'x') },
+  D6: { c: [3, 4],   side: { pantry: [3, 2.8], resepsionis: [3, 5.2] }, obj: door(3, 4, 'x') },
+  D7: { c: [0, 10],  side: { resepsionis: [0, 8.8], luar: [0, 11.2] }, obj: door(0, 10, 'x') },
 };
-door(9, 4, 'x'); // pintu utama (dekorasi)
 const ADJ = {
   kerja:  { tidur: 'D1', santai: 'D3' },
   tidur:  { kerja: 'D1', pantry: 'D4' },
-  santai: { kerja: 'D3', pantry: 'D2' },
-  pantry: { santai: 'D2', tidur: 'D4' },
+  santai: { kerja: 'D3', pantry: 'D2', resepsionis: 'D5' },
+  pantry: { santai: 'D2', tidur: 'D4', resepsionis: 'D6' },
+  resepsionis: { santai: 'D5', pantry: 'D6', luar: 'D7' },
+  luar: { resepsionis: 'D7' },
 };
-const HUB = { kerja: [-6, -8.6], tidur: [6, -8.8], santai: [-3.6, -1.2], pantry: [4.4, -3.2] };
-const roomAt = (x, z) => x < 0 ? (z < -6 ? 'kerja' : 'santai') : (z < -6 ? 'tidur' : 'pantry');
+const HUB = { kerja: [-6, -8.6], tidur: [6, -8.8], santai: [-3.6, -1.2], pantry: [4.4, -3.2],
+              resepsionis: [0.6, 7.0], luar: [4.2, 11.9] };
+const roomAt = (x, z) => z > 10 || (z > 4 && Math.abs(x) > 6) ? 'luar'
+  : z > 4 ? 'resepsionis' : x < 0 ? (z < -6 ? 'kerja' : 'santai') : (z < -6 ? 'tidur' : 'pantry');
 
 sign('RUANG KERJA', -13, 2.6, -15.85, '#3b4a63', 0, 4.0);
 sign('RUANG TIDUR', 8, 2.75, -15.85, '#3b4a63');
@@ -497,20 +525,52 @@ const moon = new THREE.Mesh(new THREE.CircleGeometry(0.22, 20), new THREE.MeshBa
 moon.position.set(14.7, 2.5, -15.8); scene.add(moon);
 
 /* =========================================================
- * 7. PARKIRAN + BENDERA MERAH PUTIH
+ * 7. RESEPSIONIS, PARKIRAN, GEROBAK BAKSO, BENDERA MERAH PUTIH
  * ========================================================= */
-const sidewalk = new THREE.Mesh(new THREE.PlaneGeometry(34, 1.6), mat(0xc9c2b5));
-sidewalk.rotation.x = -Math.PI / 2; sidewalk.position.set(0, 0.01, 4.95); sidewalk.receiveShadow = true; scene.add(sidewalk);
-const asphalt = new THREE.Mesh(new THREE.PlaneGeometry(40, 13), mat(0x3d4148));
-asphalt.rotation.x = -Math.PI / 2; asphalt.position.set(0, 0.008, 12.2); asphalt.receiveShadow = true; scene.add(asphalt);
+// --- Ruang resepsionis (x[-6,6], z[4,10]) ---
+const marble = canvasTex(256, 256, (c) => {
+  c.fillStyle = '#ece7dd'; c.fillRect(0, 0, 256, 256);
+  c.strokeStyle = '#d3ccbf'; c.lineWidth = 2;
+  for (let k = 0; k <= 256; k += 64) { c.beginPath(); c.moveTo(k, 0); c.lineTo(k, 256); c.stroke(); c.beginPath(); c.moveTo(0, k); c.lineTo(256, k); c.stroke(); }
+});
+marble.wrapS = marble.wrapT = THREE.RepeatWrapping; marble.repeat.set(3, 1.5);
+floorTile(0, 7, 12, 6, new THREE.MeshStandardMaterial({ map: marble, roughness: .4 }));
+const RCP_X = -4, RCP_Z = 6.1;                                   // posisi duduk resepsionis
+box(3.0, 1.1, 0.7, mat(0x7a4b2c), RCP_X, 0.55, 7.0);              // meja resepsionis
+box(3.1, 0.06, 0.8, mat(0xf2efe8), RCP_X, 1.13, 7.0);
+box(0.08, 0.5, 0.75, mat(0x7a4b2c), RCP_X - 1.5, 0.95, 6.45);     // sayap meja
+box(0.55, 0.38, 0.05, mat(0x111418), RCP_X + 0.6, 1.4, 6.75);     // monitor
+box(0.55, 0.32, 0.01, new THREE.MeshBasicMaterial({ color: 0x3aa0d9 }), RCP_X + 0.6, 1.4, 6.78);
+cyl(0.09, 0.11, 0.06, mat(0xd4b06a, { metalness: .7, roughness: .3 }), RCP_X - 0.7, 1.19, 7.15);   // bel
+const bellTop = new THREE.Mesh(new THREE.SphereGeometry(0.08, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2), mat(0xd4b06a, { metalness: .7, roughness: .3 }));
+bellTop.position.set(RCP_X - 0.7, 1.21, 7.15); scene.add(bellTop);
+cyl(0.07, 0.05, 0.2, mat(0x5a8fd1), RCP_X - 1.2, 1.26, 6.9);      // vas bunga
+const flower = new THREE.Mesh(new THREE.IcosahedronGeometry(0.13, 0), mat(0xe86a7a, { flatShading: true }));
+flower.position.set(RCP_X - 1.2, 1.45, 6.9); scene.add(flower);
+box(0.6, 0.08, 0.6, mat(0x2b3240), RCP_X, 0.5, RCP_Z);            // kursi resepsionis
+box(0.6, 0.7, 0.08, mat(0x2b3240), RCP_X, 0.88, RCP_Z - 0.32);
+box(0.08, 0.5, 0.08, mat(0x3a3f48), RCP_X, 0.25, RCP_Z);
+sign('RESEPSIONIS', RCP_X, 2.25, 6.9, '#7a4b2c', 0, 3.0);
+// ruang tunggu tamu
+box(0.9, 0.42, 2.4, mat(0x2f6f6a), 5.3, 0.24, 7.2);
+box(0.3, 0.9, 2.4, mat(0x2f6f6a), 5.75, 0.6, 7.2);
+box(0.6, 0.4, 0.9, mat(0x8a6a4f), 4.2, 0.2, 7.2);
+plant(5.35, 4.7, 0.9); plant(-5.35, 9.35, 0.9); plant(5.35, 9.35, 0.9);
+sign('SELAMAT DATANG', 0, 0.02, 10.75, '#ffffff', 0, 2.2).rotation.set(-Math.PI / 2, 0, 0);
+box(2.4, 0.01, 0.75, mat(0x8a1f2b), 0, 0.005, 10.75).castShadow = false;   // keset
+sign('KANTOR AGENT AI', 0, 3.0, 10.25, '#ce1126', 0, 4.5);
+
+// --- Trotoar & parkiran kecil: 2 mobil + 3 motor ---
+const sidewalk = new THREE.Mesh(new THREE.PlaneGeometry(20, 1.2), mat(0xc9c2b5));
+sidewalk.rotation.x = -Math.PI / 2; sidewalk.position.set(0, 0.008, 10.75); sidewalk.receiveShadow = true; scene.add(sidewalk);
+const asphalt = new THREE.Mesh(new THREE.PlaneGeometry(19, 7.6), mat(0x3d4148));
+asphalt.rotation.x = -Math.PI / 2; asphalt.position.set(0, 0.006, 15.2); asphalt.receiveShadow = true; scene.add(asphalt);
 const lineMat = new THREE.MeshBasicMaterial({ color: 0xf1f1f1 });
-// garis parkir mobil (kiri) & motor (kanan)
-for (let k = 0; k < 5; k++) box(0.1, 0.01, 4.6, lineMat, -16 + k * 3.4, 0.02, 14.6).castShadow = false;
-for (let k = 0; k < 8; k++) box(0.06, 0.01, 2.2, lineMat, 5 + k * 1.3, 0.02, 9.6).castShadow = false;
-box(28, 0.01, 0.12, new THREE.MeshBasicMaterial({ color: 0xf2c14e }), 0, 0.02, 18.4).castShadow = false;
+[-8.2, -5.0, -1.8].forEach(x => box(0.1, 0.01, 4.6, lineMat, x, 0.02, 16.2).castShadow = false);
+[0.05, 1.35, 2.65, 3.95].forEach(x => box(0.06, 0.01, 2.2, lineMat, x, 0.02, 13.2).castShadow = false);
 const pTex = textTexture('P', { w: 128, h: 128, color: '#ffffff', bg: '#1f5fbf', font: '900 100px system-ui' });
 const pSign = new THREE.Mesh(new THREE.PlaneGeometry(0.7, 0.7), new THREE.MeshBasicMaterial({ map: pTex }));
-cyl(0.04, 0.04, 2.2, mat(0x777777), -18.6, 1.1, 11.4); pSign.position.set(-18.6, 2.3, 11.43); scene.add(pSign);
+cyl(0.04, 0.04, 2.2, mat(0x777777), -9.9, 1.1, 12.6); pSign.position.set(-9.9, 2.3, 12.63); scene.add(pSign);
 
 function car(x, z, color, plate, rotY = 0) {
   const g = new THREE.Group(); g.position.set(x, 0, z); g.rotation.y = rotY; scene.add(g);
@@ -527,9 +587,8 @@ function car(x, z, color, plate, rotY = 0) {
     pl.position.set(0, 0.48, pz); pl.rotation.y = ry; g.add(pl);
   });
 }
-car(-14.3, 14.6, 0xd94c4c, 'B 1945 RI');
-car(-10.9, 14.6, 0xf2f2f2, 'D 1708 AI');
-car(-7.5, 14.6, 0x2f6fd1, 'B 2026 HM');
+car(-6.6, 16.2, 0xd94c4c, 'B 1945 RI');
+car(-3.4, 16.2, 0xf2f2f2, 'D 1708 AI');
 
 function motor(x, z, color) {
   const g = new THREE.Group(); g.position.set(x, 0, z); scene.add(g);
@@ -538,15 +597,60 @@ function motor(x, z, color) {
     w.rotation.y = Math.PI / 2; w.position.set(0, 0.36, wz); w.castShadow = true; g.add(w);
   });
   box(0.32, 0.35, 1.0, mat(color, { roughness: .4 }), 0, 0.62, 0.05, g);
-  box(0.3, 0.12, 0.6, mat(0x1a1a1a), 0, 0.86, 0.25, g);                 // jok
-  box(0.28, 0.5, 0.18, mat(color, { roughness: .4 }), 0, 0.8, -0.55, g);  // tameng depan
-  box(0.7, 0.05, 0.05, mat(0x333333), 0, 1.1, -0.6, g);                   // setang
+  box(0.3, 0.12, 0.6, mat(0x1a1a1a), 0, 0.86, 0.25, g);
+  box(0.28, 0.5, 0.18, mat(color, { roughness: .4 }), 0, 0.8, -0.55, g);
+  box(0.7, 0.05, 0.05, mat(0x333333), 0, 1.1, -0.6, g);
   box(0.14, 0.1, 0.05, new THREE.MeshBasicMaterial({ color: 0xfff6cc }), 0, 0.95, -0.66, g);
 }
-[0xd94c4c, 0x222222, 0x2f6fd1, 0xffffff, 0x2fd27a, 0xf2c14e].forEach((c, k) => motor(5.65 + k * 1.3, 9.6, c));
+[0xd94c4c, 0x222222, 0x2f6fd1].forEach((c, k) => motor(0.7 + k * 1.3, 13.2, c));
 
-// Tiang & bendera merah putih yang berkibar
-const POLE_X = -1.5, POLE_Z = 8.3, POLE_H = 7;
+// --- Gerobak bakso ---
+const CART_X = 7.3, CART_Z = 14.5;
+const cart = new THREE.Group(); cart.position.set(CART_X, 0, CART_Z); scene.add(cart);
+box(0.95, 0.85, 1.9, mat(0x2f6fd1), 0, 0.78, 0, cart);                       // badan gerobak
+box(0.97, 0.08, 1.92, mat(0xffffff), 0, 1.22, 0, cart);
+box(0.97, 0.12, 1.92, mat(0xffffff), 0, 0.42, 0, cart);
+[-0.52, 0.52].forEach(wx => {
+  const w = new THREE.Mesh(new THREE.TorusGeometry(0.34, 0.06, 8, 20), mat(0x222222));
+  w.rotation.y = Math.PI / 2; w.position.set(wx, 0.36, 0.35); w.castShadow = true; cart.add(w);
+});
+box(0.08, 0.36, 0.08, mat(0x555555), 0, 0.18, -0.75, cart);                 // kaki penyangga
+[-0.3, 0.3].forEach(hx => box(0.05, 0.05, 0.7, mat(0x8a6a4f), hx, 1.0, -1.25, cart));   // pegangan
+const vitrine = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.5, 0.95),
+  new THREE.MeshStandardMaterial({ color: 0xdff3ff, transparent: true, opacity: 0.35, roughness: .1 }));
+vitrine.position.set(0, 1.51, -0.4); cart.add(vitrine);
+box(0.6, 0.12, 0.6, mat(0xf2c14e), 0, 1.33, -0.45, cart);                    // mie kuning
+for (let k = 0; k < 9; k++) {                                                // bakso
+  const b = new THREE.Mesh(new THREE.SphereGeometry(0.07, 10, 8), mat(0x8a6a4f));
+  b.position.set(-0.25 + (k % 3) * 0.25, 1.45, -0.65 + Math.floor(k / 3) * 0.22); cart.add(b);
+}
+cyl(0.3, 0.28, 0.45, mat(0xc8cdd2, { metalness: .7, roughness: .3 }), 0, 1.47, 0.5, cart, 20);   // dandang kuah
+cyl(0.31, 0.31, 0.04, mat(0xb0b6bc, { metalness: .7, roughness: .3 }), 0, 1.71, 0.5, cart, 20);
+for (let k = 0; k < 4; k++) cyl(0.13, 0.08, 0.08, mat(0xffffff), -0.32, 1.3 + k * 0.07, 0.72, cart, 14);  // tumpukan mangkok
+[[-0.45, -0.9], [0.45, -0.9], [-0.45, 0.9], [0.45, 0.9]].forEach(([px, pz]) => box(0.04, 1.0, 0.04, mat(0xdddddd), px, 1.75, pz, cart));
+box(1.15, 0.06, 2.1, mat(0xce1126), 0, 2.28, 0, cart);                       // atap
+const baksoTex = textTexture('BAKSO', { w: 512, h: 128, color: '#ce1126', bg: '#ffffff', font: '900 92px system-ui' });
+[[-0.59, -Math.PI / 2], [0.59, Math.PI / 2]].forEach(([sx, ry]) => {
+  const s = new THREE.Mesh(new THREE.PlaneGeometry(1.9, 0.42), new THREE.MeshBasicMaterial({ map: baksoTex }));
+  s.position.set(sx, 2.02, 0); s.rotation.y = ry; cart.add(s);
+});
+// uap kuah
+const steamTex = canvasTex(64, 64, (c) => {
+  const g = c.createRadialGradient(32, 32, 2, 32, 32, 30);
+  g.addColorStop(0, 'rgba(255,255,255,0.9)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+  c.fillStyle = g; c.fillRect(0, 0, 64, 64);
+});
+const steam = [0, 1, 2, 3, 4].map(() => {
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: steamTex, transparent: true, depthWrite: false }));
+  scene.add(s); return s;
+});
+// kursi plastik untuk pembeli
+[[6.0, 17.4, 0xd94c4c], [7.1, 17.6, 0x2f6fd1]].forEach(([x, z, c]) => {
+  cyl(0.2, 0.17, 0.42, mat(c), x, 0.21, z, scene, 12);
+});
+
+// --- Tiang bendera merah putih (di taman depan) ---
+const POLE_X = -11, POLE_Z = 7.5, POLE_H = 7;
 box(1.4, 0.3, 1.4, mat(0xbfb8aa), POLE_X, 0.15, POLE_Z);
 box(0.9, 0.25, 0.9, mat(0xd8d1c3), POLE_X, 0.42, POLE_Z);
 cyl(0.06, 0.08, POLE_H, mat(0xdddddd, { metalness: .6, roughness: .3 }), POLE_X, POLE_H / 2 + 0.5, POLE_Z);
@@ -568,22 +672,20 @@ function waveFlag(t) {
   }
   pos.needsUpdate = true; flagGeo.computeVertexNormals();
 }
-// Umbul-umbul merah putih di trotoar
+// umbul-umbul merah putih di trotoar
 const pennant = new THREE.ShapeGeometry(new THREE.Shape([new THREE.Vector2(-0.18, 0), new THREE.Vector2(0.18, 0), new THREE.Vector2(0, -0.4)]));
-for (let k = 0; k < 26; k++) {
+for (let k = 0; k < 16; k++) {
   const p = new THREE.Mesh(pennant, new THREE.MeshStandardMaterial({ color: k % 2 ? 0xffffff : 0xce1126, side: THREE.DoubleSide }));
-  p.position.set(-15.5 + k * 1.24, 2.55, 5.6); scene.add(p);
+  p.position.set(-9.3 + k * 1.24, 2.55, 11.3); scene.add(p);
 }
-box(31.5, 0.02, 0.02, mat(0x444444), 0, 2.56, 5.6);
-[-15.8, 15.8].forEach(x => cyl(0.05, 0.05, 2.6, mat(0x777777), x, 1.3, 5.6));
-sign('KANTOR AGENT AI', 9, 3.0, 4.2, '#ce1126', 0, 4.5);
-// pohon
+box(19.6, 0.02, 0.02, mat(0x444444), 0, 2.56, 11.3);
+[-9.8, 9.8].forEach(x => cyl(0.05, 0.05, 2.6, mat(0x777777), x, 1.3, 11.3));
 function tree(x, z) {
   cyl(0.18, 0.26, 2.2, mat(0x6b4a33), x, 1.1, z);
   const top = new THREE.Mesh(new THREE.IcosahedronGeometry(1.4, 0), mat(0x3e8f4a, { flatShading: true }));
   top.position.set(x, 3.1, z); top.castShadow = true; scene.add(top);
 }
-[[-21, 8], [-21, 15], [21, 8], [21, 15], [-21, -4], [21, -4], [-21, -13], [21, -13]].forEach(([x, z]) => tree(x, z));
+[[-21, 8], [-21, 15], [21, 8], [21, 15], [-21, -4], [21, -4], [-21, -13], [21, -13], [-14, 14], [13.5, 13], [11, 7]].forEach(([x, z]) => tree(x, z));
 
 /* =========================================================
  * 8. Karakter agent
@@ -631,7 +733,12 @@ function makeCharacter(hex) {
   // gelas teh di tangan kanan (dipakai di pantry)
   const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.06, 0.15, 12), mat(0xffffff));
   cup.position.set(0, -0.5, 0.08); cup.visible = false; armR.add(cup);
-  return { root, hips, legL, legR, body, head, eyes, armL, armR, pad, cup };
+  // mangkok bakso di tangan kiri
+  const bowl = new THREE.Group(); bowl.position.set(0.05, -0.52, 0.06); bowl.visible = false; armL.add(bowl);
+  const bw = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.09, 0.1, 14), mat(0xffffff)); bowl.add(bw);
+  const soup = new THREE.Mesh(new THREE.CylinderGeometry(0.135, 0.135, 0.02, 14), mat(0xc98a3c)); soup.position.y = 0.04; bowl.add(soup);
+  [-0.05, 0.05].forEach(x => { const b = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 6), mat(0x8a6a4f)); b.position.set(x, 0.07, 0); bowl.add(b); });
+  return { root, hips, legL, legR, body, head, eyes, armL, armR, pad, cup, bowl };
 }
 
 const zTex = textTexture('Z', { w: 128, h: 128, color: '#c7d0ff', font: '800 100px system-ui' });
@@ -645,8 +752,52 @@ function makeZzz() {
   return { g, zs };
 }
 
+/* NPC statis: resepsionis & tukang bakso (tidak dibaca dari Hermes) */
+function npcLabel(name, sub, pos) {
+  const el = document.createElement('div'); el.className = 'tag';
+  el.innerHTML = `<span class="name" style="border-color:#5a4636">${name}</span><span class="st" style="color:#d9c7a8">${sub}</span>`;
+  const l = new CSS2DObject(el); l.position.copy(pos); scene.add(l); return l;
+}
+const receptionist = makeCharacter(0x9c2b3a);
+receptionist.root.position.set(RCP_X, 0, RCP_Z); scene.add(receptionist.root);
+const bun = new THREE.Mesh(new THREE.SphereGeometry(0.13, 12, 10), mat(0x2b1d14));
+bun.position.set(0, 0.12, -0.22); receptionist.head.add(bun);
+npcLabel('🛎️ Resepsionis', 'Menunggu tamu', new THREE.Vector3(RCP_X, 3.0, RCP_Z));
+const vendor = makeCharacter(0x3f7d4a);
+vendor.root.position.set(CART_X + 1.15, 0, CART_Z); vendor.root.rotation.y = -Math.PI / 2; scene.add(vendor.root);
+const caping = new THREE.Mesh(new THREE.ConeGeometry(0.5, 0.28, 18), mat(0xc9a86a, { flatShading: true }));
+caping.position.y = 0.3; caping.castShadow = true; vendor.head.add(caping);
+const towel = box(0.08, 0.04, 0.5, mat(0xffffff), 0, 0.72, 0.18, vendor.hips); towel.rotation.z = 0.3;   // handuk di bahu
+npcLabel('🍜 Tukang Bakso', 'Bakso! Bakso!', new THREE.Vector3(CART_X + 1.15, 3.0, CART_Z));
+
+function animateNPC(t) {
+  // resepsionis: duduk, sesekali mengetik, menoleh ke pintu, melambai
+  const r = receptionist;
+  sitLegs(r, 0.58);
+  r.armL.rotation.set(-1.3, 0, 0); r.armR.rotation.set(-1.3, 0, 0);
+  r.head.rotation.set(0, Math.sin(t * 0.4) * 0.5 + 0.25, 0);
+  const rp = t % 14;
+  if (rp < 4) { r.armL.rotation.x = -1.3 + Math.sin(t * 16) * 0.1; r.armR.rotation.x = -1.3 + Math.cos(t * 16) * 0.1; r.head.rotation.set(0.15, 0.6, 0); }
+  else if (rp > 11 && rp < 13) { r.armR.rotation.set(-2.8, 0, -0.3 + Math.sin(t * 12) * 0.35); r.head.rotation.set(0, 0, 0); }
+  // tukang bakso: berdiri, menyendok kuah, sesekali "ting ting" memukul mangkok
+  const v = vendor;
+  v.hips.position.y = 0.76;
+  v.armL.rotation.set(-0.9, 0, 0);
+  const vp = t % 9;
+  v.armR.rotation.set(-1.1 + Math.sin(t * 2.5) * 0.35, 0, Math.sin(t * 2.5) * 0.15);
+  v.head.rotation.set(0.2, Math.sin(t * 0.6) * 0.4, 0);
+  if (vp < 1.2) { v.armR.rotation.set(-1.6 + Math.abs(Math.sin(t * 14)) * 0.4, 0, 0.3); v.armL.rotation.set(-1.6, 0, -0.3); }
+  // uap kuah
+  steam.forEach((s, k) => {
+    const f = (t * 0.35 + k / steam.length) % 1;
+    s.position.set(CART_X + Math.sin(f * 6 + k) * 0.12, 1.8 + f * 1.1, CART_Z + 0.5);
+    s.scale.setScalar(0.25 + f * 0.5); s.material.opacity = 0.55 * Math.sin(f * Math.PI);
+  });
+}
+
 /* Spot per agent di tiap ruangan.
    in = jalur dari HUB ruangan menuju spot (titik pertama = hub). */
+const queueZ = spread(14.5, 1.1, 2.4);
 function spotsFor(i) {
   const dx = deskX[i], sx = seatX[i], cx = chairX[i], bx = bedX[i];
   return {
@@ -656,6 +807,8 @@ function spotsFor(i) {
               in: [HUB.santai, [sofaR + 0.8, -2.5], [sx, -2.5], [sx, SOFA_Z]] },
     pantry: { room: 'pantry', pose: 'eat', pos: new THREE.Vector3(cx, 0, CHAIR_Z), rotY: 0,
               in: [HUB.pantry, [cx - 0.58, -3.2], [cx - 0.58, CHAIR_Z], [cx, CHAIR_Z]] },
+    bakso:  { room: 'luar', pose: 'bakso', pos: new THREE.Vector3(5.6, 0, queueZ[i]), rotY: Math.PI / 2,
+              in: [HUB.luar, [5.6, queueZ[i]]] },
     tidur:  { room: 'tidur', pose: 'bed', pos: new THREE.Vector3(bx, MATTRESS_TOP + 0.28, PILLOW_Z + 1.95), rotY: 0,
               in: [HUB.tidur, [bx + 1.3, -8.8], [bx + 1.3, -12.2], [bx, -12.2]] },
   };
@@ -730,8 +883,8 @@ function sitLegs(ag, seatY) {
 }
 function animateAgent(ag, t, dt) {
   const p = t + ag.phase;
-  const { hips, legL, legR, armL, armR, head, eyes, pad, cup, body } = ag;
-  pad.visible = false; cup.visible = false; eyes.scale.y = 1;
+  const { hips, legL, legR, armL, armR, head, eyes, pad, cup, bowl, body } = ag;
+  pad.visible = false; cup.visible = false; bowl.visible = false; eyes.scale.y = 1;
   head.rotation.set(0, 0, 0); body.rotation.set(0, 0, 0); body.scale.setScalar(1);
 
   if (ag.mode === 'walk') {
@@ -794,6 +947,18 @@ function animateAgent(ag, t, dt) {
       head.rotation.x = -k * 0.25; head.rotation.y = 0;
     }
     if (ag.status === 'selesai' && (p % 11) < 0.5) hips.position.y = 0.53 + Math.sin((p % 11) / 0.5 * Math.PI) * 0.1;
+  } else if (ag.mode === 'bakso') {
+    // berdiri di depan gerobak sambil makan bakso
+    hips.position.y = 0.76;
+    legL.thigh.rotation.x = legR.thigh.rotation.x = 0;
+    legL.shin.rotation.x = legR.shin.rotation.x = 0;
+    bowl.visible = true;
+    armL.rotation.set(-1.25, 0, 0.35);
+    const ph = p % 2.6;
+    const k = ph < 1.0 ? Math.sin((ph / 1.0) * Math.PI) : 0;      // suap
+    armR.rotation.set(-1.2 - k * 1.2, 0, -0.35 - k * 0.2);
+    head.rotation.set(0.25 - k * 0.3, Math.sin(p * 0.4) * 0.3, 0);
+    if (ag.status === 'selesai' && (p % 9) < 0.5) hips.position.y = 0.76 + Math.sin((p % 9) / 0.5 * Math.PI) * 0.12;
   } else if (ag.mode === 'bed') {
     ag.root.rotation.set(-Math.PI / 2, 0, 0);
     hips.position.y = 0.76;
@@ -1014,6 +1179,7 @@ function animate() {
     bed.shade.material.emissiveIntensity = sleeping ? 0.9 : 0.15;
   });
 
+  animateNPC(t);
   drawGame(dt, players, t);
   tvLight.intensity = players ? 2.2 + Math.sin(t * 7) * 0.4 : 0.3;
   consoleLed.material.color.setHex(players ? 0x2fd2ff : 0x333333);
