@@ -102,9 +102,11 @@ $loggedIn = mc_is_logged_in($config);
       <div class="chip"><span class="dot selesai"></span>Selesai <b id="c-selesai">0</b></div>
       <div class="chip"><span class="dot"></span>Idle <b id="c-idle">0</b></div>
       <div class="chip"><span class="dot mati"></span>Mati <b id="c-mati">0</b></div>
-      <div class="chip btn" data-room="santai">🎮 Santai</div>
       <div class="chip btn" data-room="kerja">💻 Kerja</div>
+      <div class="chip btn" data-room="santai">🎮 Santai</div>
+      <div class="chip btn" data-room="pantry">☕ Pantry</div>
       <div class="chip btn" data-room="tidur">🛏️ Tidur</div>
+      <div class="chip btn" data-room="parkir">🇮🇩 Parkir</div>
       <div class="chip btn" data-room="all">Semua</div>
       <div class="chip" id="clock">--:--:--</div>
     </div>
@@ -132,19 +134,38 @@ const AGENTS = <?= json_encode($agentsForJs, JSON_UNESCAPED_UNICODE) ?>;
 const N = AGENTS.length;
 const STATUS_COLOR = { idle: 0x8b96a5, kerja: 0xffb020, selesai: 0x2fd27a, error: 0xff5c5c, mati: 0x6b7cff };
 const STATUS_LABEL = { idle: 'Idle', kerja: 'Sedang kerja', selesai: 'Selesai', error: 'Error', mati: 'Mati · tidur' };
-// Status -> ruangan
-const ROOM_OF = { kerja: 'kerja', error: 'kerja', idle: 'santai', selesai: 'santai', mati: 'tidur' };
-const ROOM_LABEL = { kerja: 'Ruang Kerja', santai: 'Ruang Santai', tidur: 'Ruang Tidur' };
+const ROOM_LABEL = { kerja: 'Ruang Kerja', santai: 'Ruang Santai', pantry: 'Pantry', tidur: 'Ruang Tidur' };
+
+// Agent idle/selesai bergantian antara Ruang Santai dan Pantry tiap sekian detik
+const LEISURE_SWAP_SEC = 180;
+function roomFor(status, i) {
+  if (status === 'kerja' || status === 'error') return 'kerja';
+  if (status === 'mati') return 'tidur';
+  const slot = Math.floor(Date.now() / 1000 / LEISURE_SWAP_SEC + i * 0.37);
+  return slot % 2 ? 'pantry' : 'santai';
+}
 
 /* =========================================================
- * 1. Scene dasar
+ * DENAH (dilihat dari atas, depan = parkiran)
+ *
+ *   z=-16 ┌──────────────┬──────────────┐
+ *         │ RUANG KERJA  │ RUANG TIDUR  │
+ *         │           D1 ↔              │
+ *   z=-6  ├──── D3 ──────┼──── D4 ──────┤
+ *         │ RUANG SANTAI │   PANTRY     │
+ *         │           D2 ↔              │
+ *   z=4   └──────────────┴─ pintu utama ┘
+ *               PARKIRAN + BENDERA
+ *        x=-16          x=0           x=16
  * ========================================================= */
+
+/* 1. Scene dasar */
 const stage = document.getElementById('stage');
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x0e1116);
-scene.fog = new THREE.Fog(0x0e1116, 40, 75);
+scene.background = new THREE.Color(0x9fc3e6);
+scene.fog = new THREE.Fog(0x9fc3e6, 60, 110);
 
-const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 150);
+const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 200);
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.shadowMap.enabled = true;
@@ -158,13 +179,15 @@ stage.appendChild(labelRenderer.domElement);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.maxPolarAngle = Math.PI / 2.1;
-controls.minDistance = 4; controls.maxDistance = 55;
+controls.minDistance = 4; controls.maxDistance = 70;
 
 const VIEWS = {
-  all:    { pos: [0, 19, 25],   target: [0, 0.5, -2] },
-  santai: { pos: [-14, 8, 10],  target: [-14, 1, -3] },
-  kerja:  { pos: [0, 8, 10],    target: [0, 1, -2.5] },
-  tidur:  { pos: [14, 8, 9],    target: [14, 0.8, -4] },
+  all:    { pos: [0, 30, 34],    target: [0, 0, -3] },
+  kerja:  { pos: [-8, 11, -0.5], target: [-8, 0.8, -11] },
+  tidur:  { pos: [8, 11, -0.5],  target: [8, 0.8, -12] },
+  santai: { pos: [-8, 11, 9],    target: [-8, 0.8, -1.5] },
+  pantry: { pos: [8, 11, 9],     target: [8, 0.8, -2] },
+  parkir: { pos: [2, 9, 25],     target: [0, 1.5, 10] },
 };
 camera.position.set(...VIEWS.all.pos); controls.target.set(...VIEWS.all.target);
 
@@ -175,188 +198,395 @@ function resize() {
 }
 addEventListener('resize', resize);
 
-/* Cahaya */
-scene.add(new THREE.HemisphereLight(0xcfe0ff, 0x1a1f28, 1.0));
-const sun = new THREE.DirectionalLight(0xffffff, 1.2);
-sun.position.set(4, 18, 12); sun.castShadow = true;
+scene.add(new THREE.HemisphereLight(0xdfeaff, 0x3a4a2a, 1.05));
+const sun = new THREE.DirectionalLight(0xfff3df, 1.35);
+sun.position.set(10, 32, 18); sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
-Object.assign(sun.shadow.camera, { left: -24, right: 24, top: 14, bottom: -14, far: 50 });
+Object.assign(sun.shadow.camera, { left: -26, right: 26, top: 24, bottom: -24, far: 90 });
 scene.add(sun);
 
-/* Helper geometri */
+/* Helper */
 const mat = (color, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness: .8, ...extra });
 function box(w, h, d, material, x = 0, y = 0, z = 0, parent = scene) {
   const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
   m.position.set(x, y, z); m.castShadow = true; m.receiveShadow = true;
   parent.add(m); return m;
 }
-function textTexture(text, { w = 1024, h = 160, color = '#cfd8e3', bg = null, font = '700 84px system-ui' } = {}) {
+function cyl(rt, rb, h, material, x = 0, y = 0, z = 0, parent = scene, seg = 16) {
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, seg), material);
+  m.position.set(x, y, z); m.castShadow = true; m.receiveShadow = true;
+  parent.add(m); return m;
+}
+function canvasTex(w, h, draw) {
   const c = document.createElement('canvas'); c.width = w; c.height = h;
-  const x = c.getContext('2d');
-  if (bg) { x.fillStyle = bg; x.fillRect(0, 0, w, h); }
-  x.fillStyle = color; x.font = font; x.textAlign = 'center'; x.textBaseline = 'middle';
-  x.fillText(text, w / 2, h / 2);
+  draw(c.getContext('2d'), w, h);
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
 }
-function sign(text, x, y, z, color) {
-  const m = new THREE.Mesh(new THREE.PlaneGeometry(6, 0.95),
-    new THREE.MeshBasicMaterial({ map: textTexture(text, { color }), transparent: true }));
-  m.position.set(x, y, z); scene.add(m);
+function textTexture(text, { w = 1024, h = 160, color = '#cfd8e3', bg = null, font = '700 84px system-ui' } = {}) {
+  return canvasTex(w, h, (x) => {
+    if (bg) { x.fillStyle = bg; x.fillRect(0, 0, w, h); }
+    x.fillStyle = color; x.font = font; x.textAlign = 'center'; x.textBaseline = 'middle';
+    x.fillText(text, w / 2, h / 2);
+  });
 }
-
-/* =========================================================
- * 2. Denah: 3 ruangan berjajar
- *    Santai x[-21,-7] · Kerja x[-7,7] · Tidur x[7,21]
- *    Lorong di depan (z ≈ 3.5) menghubungkan ketiganya
- * ========================================================= */
-const HALL_Z = 3.6;
-function floor(x, w, color) {
-  const f = new THREE.Mesh(new THREE.PlaneGeometry(w, 14), mat(color));
-  f.rotation.x = -Math.PI / 2; f.position.set(x, 0, -1); f.receiveShadow = true; scene.add(f);
+function sign(text, x, y, z, color, rotY = 0, wdt = 5.5) {
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(wdt, wdt * 0.16),
+    new THREE.MeshBasicMaterial({ map: textTexture(text, { color }), transparent: true, side: THREE.DoubleSide }));
+  m.position.set(x, y, z); m.rotation.y = rotY; scene.add(m); return m;
 }
-floor(-14, 14, 0x2a2238);   // santai: ungu gelap
-floor(0, 14, 0x1b212b);     // kerja: abu
-floor(14, 14, 0x1d2433);    // tidur: biru gelap
-const hall = new THREE.Mesh(new THREE.PlaneGeometry(42, 2.2), mat(0x232a35));
-hall.rotation.x = -Math.PI / 2; hall.position.set(0, 0.005, HALL_Z); hall.receiveShadow = true; scene.add(hall);
-
-const wallMat = mat(0x242b37);
-box(42, 4.5, 0.3, wallMat, 0, 2.25, -8);                 // dinding belakang
-box(0.3, 4.5, 14, wallMat, -21, 2.25, -1);               // kiri
-box(0.3, 4.5, 14, wallMat, 21, 2.25, -1);                // kanan
-box(0.3, 4.5, 9.6, wallMat, -7, 2.25, -3.2);             // sekat santai|kerja (pintu di depan)
-box(0.3, 4.5, 9.6, wallMat, 7, 2.25, -3.2);              // sekat kerja|tidur
-
-sign('RUANG SANTAI', -14, 3.95, -7.84, '#c9a7ff');
-sign('RUANG KERJA', 0, 3.95, -7.84, '#ffd58a');
-sign('RUANG TIDUR', 14, 3.95, -7.84, '#a9b8ff');
-
-function plant(x, z) {
-  box(0.55, 0.55, 0.55, mat(0x6b4a33), x, 0.28, z);
-  const leaf = new THREE.Mesh(new THREE.IcosahedronGeometry(0.6, 0), mat(0x2f8f5b, { flatShading: true }));
-  leaf.position.set(x, 1.1, z); leaf.castShadow = true; scene.add(leaf);
-}
-plant(-6.3, -7.3); plant(6.3, -7.3); plant(-20.3, 1.8);
-
-/* ---------- Spot (tempat duduk / tidur) per agent ---------- */
 const spread = (center, gap, maxSpan) => {
   const g = N > 1 ? Math.min(gap, maxSpan / (N - 1)) : 0;
   return AGENTS.map((_, i) => center + (i - (N - 1) / 2) * g);
 };
-const deskX = spread(0, 4, 10.5);
-const seatX = spread(-14, 1.25, 9);
-const bedX  = spread(14, 3.9, 11);
 
 /* =========================================================
- * 3. RUANG KERJA — meja, monitor, kursi, layar ringkasan
+ * 2. Tanah, lantai, dinding, pintu
  * ========================================================= */
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(140, 120), mat(0x6f9a52));
+ground.rotation.x = -Math.PI / 2; ground.position.set(0, -0.02, 0); ground.receiveShadow = true; scene.add(ground);
+
+function floorTile(x, z, w, d, material) {
+  const f = new THREE.Mesh(new THREE.PlaneGeometry(w, d), material);
+  f.rotation.x = -Math.PI / 2; f.position.set(x, 0.001, z); f.receiveShadow = true; scene.add(f);
+}
+const checker = canvasTex(256, 256, (c) => {
+  for (let i = 0; i < 8; i++) for (let j = 0; j < 8; j++) {
+    c.fillStyle = (i + j) % 2 ? '#d8d2c4' : '#efeae0'; c.fillRect(i * 32, j * 32, 32, 32);
+  }
+});
+checker.wrapS = checker.wrapT = THREE.RepeatWrapping; checker.repeat.set(4, 2.5);
+const parquet = canvasTex(256, 256, (c) => {
+  for (let j = 0; j < 8; j++) { c.fillStyle = j % 2 ? '#8a6a4f' : '#7d5f46'; c.fillRect(0, j * 32, 256, 32);
+    c.fillStyle = 'rgba(0,0,0,.18)'; c.fillRect(((j * 97) % 256), j * 32, 2, 32); }
+});
+parquet.wrapS = parquet.wrapT = THREE.RepeatWrapping; parquet.repeat.set(4, 3);
+
+floorTile(-8, -11, 16, 10, mat(0x1f2631));                       // kerja
+floorTile(8, -11, 16, 10, mat(0x24304a));                        // tidur
+floorTile(-8, -1, 16, 10, new THREE.MeshStandardMaterial({ map: parquet, roughness: .9 }));  // santai
+floorTile(8, -1, 16, 10, new THREE.MeshStandardMaterial({ map: checker, roughness: .7 }));   // pantry
+
+const WALL_H = 1.8, GAP = 1.6;
+const wallMat = mat(0xe8e2d6), wallTrim = mat(0xb9ad97);
+// dinding sepanjang sumbu X (z tetap), dengan celah pintu
+function wallX(z, x1, x2, gaps = [], h = WALL_H, m = wallMat) {
+  let cur = x1;
+  [...gaps].sort((a, b) => a - b).concat([x2 + GAP / 2]).forEach(g => {
+    const end = Math.min(g - GAP / 2, x2);
+    if (end - cur > 0.01) box(end - cur, h, 0.25, m, (cur + end) / 2, h / 2, z);
+    cur = g + GAP / 2;
+  });
+}
+function wallZ(x, z1, z2, gaps = [], h = WALL_H, m = wallMat) {
+  let cur = z1;
+  [...gaps].sort((a, b) => a - b).concat([z2 + GAP / 2]).forEach(g => {
+    const end = Math.min(g - GAP / 2, z2);
+    if (end - cur > 0.01) box(0.25, h, end - cur, m, x, h / 2, (cur + end) / 2);
+    cur = g + GAP / 2;
+  });
+}
+wallX(-16, -16, 16, [], 3.2);          // dinding belakang (tinggi)
+wallZ(-16, -16, 4);                    // kiri
+wallZ(16, -16, 4);                     // kanan
+wallZ(0, -16, 4, [-9, 1.5]);           // sekat tengah: pintu D1 & D2
+wallX(-6, -16, 16, [-3, 3]);           // sekat depan-belakang: pintu D3 & D4
+// dinding depan: kaca, dengan pintu utama di pantry
+const glass = new THREE.MeshStandardMaterial({ color: 0xbfe3ff, transparent: true, opacity: 0.18, roughness: .1 });
+wallX(4, -16, 16, [9], 0.45, wallTrim);
+[[-16, -0.0], [0, 8.2], [9.8, 16]].forEach(([a, b]) => {
+  const pane = new THREE.Mesh(new THREE.BoxGeometry(b - a, 1.25, 0.06), glass);
+  pane.position.set((a + b) / 2, 1.08, 4); scene.add(pane);
+});
+
+/* Pintu: daun pintu berputar terbuka saat ada agent yang lewat */
+const doors = [];
+function door(cx, cz, along) {           // along: 'x' = dinding sejajar sumbu X
+  const frameMat = mat(0x6b4a33), leafMat = mat(0xa8774f);
+  const e1 = along === 'x' ? [cx - GAP / 2, cz] : [cx, cz - GAP / 2];
+  const e2 = along === 'x' ? [cx + GAP / 2, cz] : [cx, cz + GAP / 2];
+  [e1, e2].forEach(([x, z]) => box(0.14, 2.2, 0.32, frameMat, x, 1.1, z));
+  const lintel = box(along === 'x' ? GAP + 0.28 : 0.32, 0.16, along === 'x' ? 0.32 : GAP + 0.28, frameMat, cx, 2.2, cz);
+  const pivot = new THREE.Group(); pivot.position.set(e1[0], 0, e1[1]); scene.add(pivot);
+  const leaf = box(along === 'x' ? GAP - 0.1 : 0.07, 2.0, along === 'x' ? 0.07 : GAP - 0.1, leafMat,
+    along === 'x' ? GAP / 2 : 0, 1.02, along === 'x' ? 0 : GAP / 2, pivot);
+  const knob = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 6), mat(0xd4b06a, { metalness: .6 }));
+  knob.position.set(along === 'x' ? GAP - 0.25 : 0.08, 1.0, along === 'x' ? 0.08 : GAP - 0.25); pivot.add(knob);
+  const d = { pivot, center: new THREE.Vector3(cx, 0, cz), open: 0, dir: along === 'x' ? -1 : 1 };
+  doors.push(d); return d;
+}
+// Definisi pintu antar ruangan + titik pendekatan di masing-masing sisi
+const DOORS = {
+  D1: { c: [0, -9],  side: { kerja: [-1.2, -9], tidur: [1.2, -9] }, obj: door(0, -9, 'z') },
+  D2: { c: [0, 1.5], side: { santai: [-1.2, 1.5], pantry: [1.2, 1.5] }, obj: door(0, 1.5, 'z') },
+  D3: { c: [-3, -6], side: { kerja: [-3, -7.2], santai: [-3, -4.8] }, obj: door(-3, -6, 'x') },
+  D4: { c: [3, -6],  side: { tidur: [3, -7.2], pantry: [3, -4.8] }, obj: door(3, -6, 'x') },
+};
+door(9, 4, 'x'); // pintu utama (dekorasi)
+const ADJ = {
+  kerja:  { tidur: 'D1', santai: 'D3' },
+  tidur:  { kerja: 'D1', pantry: 'D4' },
+  santai: { kerja: 'D3', pantry: 'D2' },
+  pantry: { santai: 'D2', tidur: 'D4' },
+};
+const HUB = { kerja: [-6, -8.6], tidur: [6, -8.8], santai: [-3.6, -1.2], pantry: [4.4, -3.2] };
+const roomAt = (x, z) => x < 0 ? (z < -6 ? 'kerja' : 'santai') : (z < -6 ? 'tidur' : 'pantry');
+
+sign('RUANG KERJA', -13, 2.6, -15.85, '#3b4a63', 0, 4.0);
+sign('RUANG TIDUR', 8, 2.75, -15.85, '#3b4a63');
+sign('RUANG SANTAI', -11.5, 2.15, -5.86, '#6b3fa0', 0, 4.2);
+sign('PANTRY', 12.5, 2.15, -5.86, '#a0522d', 0, 3.2);
+
+function plant(x, z, s = 1) {
+  cyl(0.28 * s, 0.22 * s, 0.5 * s, mat(0x9a5b3a), x, 0.25 * s, z);
+  const leaf = new THREE.Mesh(new THREE.IcosahedronGeometry(0.55 * s, 0), mat(0x2f8f5b, { flatShading: true }));
+  leaf.position.set(x, 0.95 * s, z); leaf.castShadow = true; scene.add(leaf);
+}
+plant(-15.3, -15.3); plant(-0.7, -15.3); plant(15.3, 3.3); plant(-15.3, 3.3);
+
+/* =========================================================
+ * 3. RUANG KERJA (kiri belakang)
+ * ========================================================= */
+const deskX = spread(-8, 4.2, 12);
 const monitors = [];
 deskX.forEach((x, i) => {
   const color = new THREE.Color(AGENTS[i].color);
-  box(2.6, 0.1, 1.3, mat(0x8a6a4f), x, 1.0, -2.0);
-  [[-1.2, -2.55], [1.2, -2.55], [-1.2, -1.45], [1.2, -1.45]].forEach(([dx, z]) => box(0.09, 1, 0.09, mat(0x3a3f48), x + dx, 0.5, z));
-  box(1.4, 0.88, 0.07, mat(0x111418), x, 1.65, -2.45);
-  box(0.09, 0.4, 0.09, mat(0x111418), x, 1.25, -2.5);
+  box(2.6, 0.1, 1.3, mat(0x8a6a4f), x, 1.0, -13.0);
+  [[-1.2, -13.55], [1.2, -13.55], [-1.2, -12.45], [1.2, -12.45]].forEach(([dx, z]) => box(0.09, 1, 0.09, mat(0x3a3f48), x + dx, 0.5, z));
+  box(1.4, 0.88, 0.07, mat(0x111418), x, 1.65, -13.45);
+  box(0.09, 0.4, 0.09, mat(0x111418), x, 1.25, -13.5);
   const screen = new THREE.Mesh(new THREE.PlaneGeometry(1.28, 0.76),
     new THREE.MeshStandardMaterial({ color: 0x0b0f14, emissive: color, emissiveIntensity: 0.05 }));
-  screen.position.set(x, 1.65, -2.41); scene.add(screen);
-  const light = new THREE.PointLight(color, 0, 3.5); light.position.set(x, 1.6, -1.9); scene.add(light);
-  box(0.8, 0.03, 0.26, mat(0x2a2f37), x, 1.07, -1.75);
-  // kursi
-  box(0.85, 0.1, 0.85, mat(0x2b3240), x, 0.5, -0.75);
-  box(0.85, 0.85, 0.1, mat(0x2b3240), x, 0.95, -0.3);
-  box(0.09, 0.5, 0.09, mat(0x3a3f48), x, 0.25, -0.75);
+  screen.position.set(x, 1.65, -13.41); scene.add(screen);
+  const light = new THREE.PointLight(color, 0, 3.5); light.position.set(x, 1.6, -12.9); scene.add(light);
+  box(0.8, 0.03, 0.26, mat(0x2a2f37), x, 1.07, -12.75);
+  box(0.85, 0.1, 0.85, mat(0x2b3240), x, 0.5, -11.75);
+  box(0.85, 0.85, 0.1, mat(0x2b3240), x, 0.95, -11.3);
+  box(0.09, 0.5, 0.09, mat(0x3a3f48), x, 0.25, -11.75);
   monitors.push({ screen, light });
 });
-
-// Layar ringkasan di dinding ruang kerja
 const wallCanvas = document.createElement('canvas'); wallCanvas.width = 1024; wallCanvas.height = 384;
 const wallTex = new THREE.CanvasTexture(wallCanvas); wallTex.colorSpace = THREE.SRGBColorSpace;
-box(6.2, 2.4, 0.12, mat(0x0b0e13), 0, 2.45, -7.8);
-const wallScreen = new THREE.Mesh(new THREE.PlaneGeometry(5.9, 2.15), new THREE.MeshBasicMaterial({ map: wallTex }));
-wallScreen.position.set(0, 2.45, -7.73); scene.add(wallScreen);
+box(5.2, 1.95, 0.1, mat(0x0b0e13), -8, 1.95, -15.82);
+const wallScreen = new THREE.Mesh(new THREE.PlaneGeometry(5.0, 1.8), new THREE.MeshBasicMaterial({ map: wallTex }));
+wallScreen.position.set(-8, 1.95, -15.76); scene.add(wallScreen);
+// lemari arsip & dispenser kecil
+box(0.9, 1.3, 0.6, mat(0x5d6b7d), -15.3, 0.65, -9.5);
+box(0.9, 1.3, 0.6, mat(0x5d6b7d), -15.3, 0.65, -10.2);
 
 /* =========================================================
- * 4. RUANG SANTAI — sofa, TV + konsol game, meja kopi, arcade
+ * 4. RUANG SANTAI (kiri depan) — sofa & video game
  * ========================================================= */
-const SOFA_Z = -1.3;
+const SOFA_Z = -1.2;
+const seatX = spread(-10, 1.25, 9);
 const sofaLen = Math.max(4, (seatX[N - 1] - seatX[0]) + 2);
+const sofaR = -10 + sofaLen / 2 + 0.35;
 const sofaMat = mat(0x5b3fa0);
-box(sofaLen, 0.45, 1.2, sofaMat, -14, 0.25, SOFA_Z + 0.05);           // dudukan
-box(sofaLen, 1.0, 0.35, sofaMat, -14, 0.75, SOFA_Z + 0.6);            // sandaran (menghadap TV)
-box(0.35, 0.75, 1.2, sofaMat, -14 - sofaLen / 2 - 0.15, 0.4, SOFA_Z + 0.05);
-box(0.35, 0.75, 1.2, sofaMat, -14 + sofaLen / 2 + 0.15, 0.4, SOFA_Z + 0.05);
-seatX.forEach(x => box(1.05, 0.08, 1.0, mat(0x6d50b8), x, 0.5, SOFA_Z));   // bantal duduk
-
-// Karpet & meja kopi
-const rug = new THREE.Mesh(new THREE.CircleGeometry(3.2, 40), mat(0x3b2c55));
-rug.rotation.x = -Math.PI / 2; rug.position.set(-14, 0.01, -4); rug.receiveShadow = true; scene.add(rug);
-box(2.2, 0.08, 0.9, mat(0x8a6a4f), -14, 0.45, -4.2);
-box(1.9, 0.4, 0.7, mat(0x5a4636), -14, 0.21, -4.2);
-box(0.25, 0.18, 0.18, mat(0xd94c4c), -14.5, 0.58, -4.2);  // kaleng minum
-box(0.25, 0.18, 0.18, mat(0x3aa0d9), -13.6, 0.58, -4.1);
-
-// TV besar + konsol game
-box(5.0, 0.5, 0.8, mat(0x2a2430), -14, 0.25, -7.4);       // rak TV
-box(0.9, 0.18, 0.5, mat(0xeeeeee), -15.3, 0.6, -7.35);   // konsol
-const consoleLed = box(0.08, 0.04, 0.02, new THREE.MeshBasicMaterial({ color: 0x2fd2ff }), -15.0, 0.62, -7.09);
-box(5.2, 2.95, 0.12, mat(0x090a0d), -14, 2.25, -7.78);
+box(sofaLen, 0.45, 1.2, sofaMat, -10, 0.25, SOFA_Z + 0.05);
+box(sofaLen, 1.0, 0.35, sofaMat, -10, 0.75, SOFA_Z + 0.6);
+box(0.35, 0.75, 1.2, sofaMat, -10 - sofaLen / 2 - 0.15, 0.4, SOFA_Z + 0.05);
+box(0.35, 0.75, 1.2, sofaMat, -10 + sofaLen / 2 + 0.15, 0.4, SOFA_Z + 0.05);
+seatX.forEach(x => box(1.05, 0.08, 1.0, mat(0x6d50b8), x, 0.5, SOFA_Z));
+const rug = new THREE.Mesh(new THREE.CircleGeometry(2.8, 40), mat(0xb5402f));
+rug.rotation.x = -Math.PI / 2; rug.position.set(-10, 0.01, -3.4); rug.receiveShadow = true; scene.add(rug);
+box(2.2, 0.08, 0.8, mat(0x6e5640), -10, 0.45, -3.6);
+box(1.9, 0.4, 0.6, mat(0x5a4636), -10, 0.21, -3.6);
+cyl(0.09, 0.09, 0.2, mat(0xd94c4c), -10.5, 0.59, -3.6);
+cyl(0.09, 0.09, 0.2, mat(0x3aa0d9), -9.6, 0.59, -3.5);
+// TV di atas kabinet, menempel di sekat
+box(4.6, 0.6, 0.6, mat(0x3a2d24), -10, 0.3, -5.5);
+box(0.8, 0.16, 0.45, mat(0xeeeeee), -11.6, 0.68, -5.45);
+const consoleLed = box(0.08, 0.04, 0.02, new THREE.MeshBasicMaterial({ color: 0x2fd2ff }), -11.35, 0.7, -5.22);
+box(4.0, 2.3, 0.1, mat(0x090a0d), -10, 1.95, -5.62);
 const gameCanvas = document.createElement('canvas'); gameCanvas.width = 512; gameCanvas.height = 288;
 const gameTex = new THREE.CanvasTexture(gameCanvas); gameTex.colorSpace = THREE.SRGBColorSpace;
-const tv = new THREE.Mesh(new THREE.PlaneGeometry(4.9, 2.7), new THREE.MeshBasicMaterial({ map: gameTex }));
-tv.position.set(-14, 2.25, -7.71); scene.add(tv);
-const tvLight = new THREE.PointLight(0x7a6cff, 0, 9); tvLight.position.set(-14, 2, -6); scene.add(tvLight);
-
-// Lampu neon di dinding
-box(12, 0.06, 0.06, new THREE.MeshBasicMaterial({ color: 0xb06bff }), -14, 4.35, -7.8);
-// Mesin arcade di pojok
-const arc = new THREE.Group(); arc.position.set(-19.8, 0, -6.5); arc.rotation.y = Math.PI / 4; scene.add(arc);
-box(1.1, 2.2, 0.9, mat(0x1f6fd1), 0, 1.1, 0, arc);
-box(0.85, 0.6, 0.05, new THREE.MeshBasicMaterial({ color: 0x2fd27a }), 0, 1.6, 0.46, arc);
-box(1.1, 0.12, 0.5, mat(0x111111), 0, 1.05, 0.55, arc);
-// Bean bag
+const tv = new THREE.Mesh(new THREE.PlaneGeometry(3.8, 2.12), new THREE.MeshBasicMaterial({ map: gameTex }));
+tv.position.set(-10, 1.95, -5.56); scene.add(tv);
+const tvLight = new THREE.PointLight(0x7a6cff, 0, 8); tvLight.position.set(-10, 1.8, -4.2); scene.add(tvLight);
+// arcade & bean bag
+const arc = new THREE.Group(); arc.position.set(-15, 0, -5.1); arc.rotation.y = Math.PI / 4; scene.add(arc);
+box(1.0, 2.0, 0.85, mat(0x1f6fd1), 0, 1.0, 0, arc);
+box(0.8, 0.55, 0.05, new THREE.MeshBasicMaterial({ color: 0x2fd27a }), 0, 1.45, 0.44, arc);
 const bean = new THREE.Mesh(new THREE.SphereGeometry(0.7, 16, 10), mat(0xff8a3d));
-bean.scale.set(1, 0.6, 1); bean.position.set(-19.3, 0.4, 0.5); bean.castShadow = true; scene.add(bean);
+bean.scale.set(1, 0.6, 1); bean.position.set(-14.6, 0.4, 1.8); bean.castShadow = true; scene.add(bean);
 
 /* =========================================================
- * 5. RUANG TIDUR — tempat tidur, lemari, meja lampu
+ * 5. PANTRY (kanan depan) — meja makan, kulkas, rak piring, wastafel
  * ========================================================= */
+const TABLE_X = 8.6, TABLE_Z = -0.9, CHAIR_Z = -2.25;
+const chairX = spread(TABLE_X, 1.15, 3.2);
+box(3.6, 0.08, 1.4, mat(0xc89f6a), TABLE_X, 0.86, TABLE_Z);
+[[-1.65, -0.6], [1.65, -0.6], [-1.65, 0.6], [1.65, 0.6]].forEach(([dx, dz]) => box(0.08, 0.85, 0.08, mat(0x6b4a33), TABLE_X + dx, 0.43, TABLE_Z + dz));
+const cups = [];
+chairX.forEach((x, i) => {
+  // kursi (sandaran di belakang, agent menghadap meja / +z)
+  box(0.55, 0.07, 0.55, mat(0x8a5a3a), x, 0.48, CHAIR_Z);
+  box(0.55, 0.65, 0.07, mat(0x8a5a3a), x, 0.82, CHAIR_Z - 0.26);
+  [[-0.23, -0.23], [0.23, -0.23], [-0.23, 0.23], [0.23, 0.23]].forEach(([dx, dz]) => box(0.05, 0.47, 0.05, mat(0x5a3a2a), x + dx, 0.23, CHAIR_Z + dz));
+  // piring di meja
+  cyl(0.22, 0.2, 0.03, mat(0xffffff), x, 0.915, TABLE_Z - 0.35, scene, 20);
+  cyl(0.12, 0.1, 0.06, mat(0xf6f1e6), x, 0.95, TABLE_Z - 0.35, scene, 14);   // nasi :)
+});
+// lauk & teko teh di tengah meja
+cyl(0.16, 0.16, 0.3, mat(0xb06a2c), TABLE_X + 1.3, 1.05, TABLE_Z + 0.35);
+cyl(0.28, 0.24, 0.08, mat(0xe3d6b8), TABLE_X - 1.2, 0.94, TABLE_Z + 0.3, scene, 20);
+// meja dapur sepanjang sekat belakang
+const counterMat = mat(0xf2efe8), cabMat = mat(0x5f8f7a);
+box(7.4, 0.9, 0.8, cabMat, 10.2, 0.45, -5.45);
+box(7.5, 0.06, 0.86, counterMat, 10.2, 0.93, -5.45);
+box(1.0, 0.05, 0.55, mat(0x9aa4ad, { metalness: .6, roughness: .3 }), 9.4, 0.95, -5.45);   // wastafel
+box(0.95, 0.04, 0.5, mat(0x5a6670), 9.4, 0.94, -5.45);
+cyl(0.03, 0.03, 0.4, mat(0xb8c0c8, { metalness: .8 }), 9.4, 1.15, -5.72);
+box(0.06, 0.04, 0.25, mat(0xb8c0c8, { metalness: .8 }), 9.4, 1.33, -5.6);
+// rak piring di atas meja dapur
+const rack = new THREE.Group(); rack.position.set(11.3, 0.96, -5.45); scene.add(rack);
+box(1.1, 0.04, 0.45, mat(0xc0c6cc, { metalness: .5 }), 0, 0.02, 0, rack);
+for (let k = 0; k < 6; k++) {
+  const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.025, 18), mat(k % 2 ? 0xffffff : 0xdfe9f2));
+  plate.rotation.x = Math.PI / 2; plate.position.set(-0.4 + k * 0.16, 0.22, 0); plate.castShadow = true; rack.add(plate);
+}
+// rak dinding berisi piring & gelas
+box(3, 0.06, 0.35, mat(0x8a6a4f), 10.5, 1.65, -5.72);
+for (let k = 0; k < 5; k++) cyl(0.07, 0.06, 0.16, mat([0xd94c4c, 0x3aa0d9, 0xf2c14e, 0x2fd27a, 0xffffff][k]), 9.3 + k * 0.6, 1.76, -5.72);
+// rice cooker
+cyl(0.24, 0.26, 0.32, mat(0xffffff), 7.2, 1.12, -5.45, scene, 20);
+cyl(0.2, 0.24, 0.08, mat(0xe86a7a), 7.2, 1.32, -5.45, scene, 20);
+// kulkas
+box(1.05, 2.15, 0.9, mat(0xdfe5ea, { roughness: .4 }), 15.1, 1.08, -5.2);
+box(0.04, 0.6, 0.06, mat(0x9aa4ad, { metalness: .7 }), 14.6, 1.45, -4.73);
+box(0.04, 0.35, 0.06, mat(0x9aa4ad, { metalness: .7 }), 14.6, 0.55, -4.73);
+box(1.0, 0.02, 0.02, mat(0x9aa4ad), 15.1, 1.0, -4.74);
+// dispenser galon
+box(0.5, 0.95, 0.45, mat(0xf0f0f0), 4.9, 0.48, -5.45);
+cyl(0.24, 0.24, 0.55, new THREE.MeshStandardMaterial({ color: 0x7fc4ff, transparent: true, opacity: 0.55 }), 4.9, 1.24, -5.45);
+// jam dinding
+const clockFace = cyl(0.3, 0.3, 0.04, mat(0xffffff), 6.2, 1.55, -5.84);
+clockFace.rotation.x = Math.PI / 2;
+
+/* =========================================================
+ * 6. RUANG TIDUR (kanan belakang)
+ * ========================================================= */
+const bedX = spread(8, 4, 10.5);
+const PILLOW_Z = -15.05, MATTRESS_TOP = 0.62;
 const beds = [];
-const PILLOW_Z = -7.05, MATTRESS_TOP = 0.62;
 bedX.forEach((x, i) => {
   const color = new THREE.Color(AGENTS[i].color);
-  box(1.7, 0.3, 2.7, mat(0x6e5640), x, 0.2, -6.25);                          // rangka
-  box(1.7, 1.2, 0.15, mat(0x5a4636), x, 0.6, -7.62);                         // headboard
-  box(1.55, 0.22, 2.55, mat(0xe9edf3), x, 0.5, -6.25);                       // kasur
-  box(1.0, 0.18, 0.5, mat(0xffffff), x, 0.7, -7.2);                          // bantal
-  const blanket = box(1.62, 1, 1.7, mat(color.clone().lerp(new THREE.Color(0xffffff), .25)), x, 0.7, -5.75);
+  box(1.7, 0.3, 2.7, mat(0x6e5640), x, 0.2, -14.25);
+  box(1.7, 1.2, 0.15, mat(0x5a4636), x, 0.6, -15.62);
+  box(1.55, 0.22, 2.55, mat(0xe9edf3), x, 0.5, -14.25);
+  box(1.0, 0.18, 0.5, mat(0xffffff), x, 0.7, -15.2);
+  const blanket = box(1.62, 1, 1.7, mat(color.clone().lerp(new THREE.Color(0xffffff), .25)), x, 0.7, -13.75);
   blanket.scale.y = 0.12;
-  // meja kecil + lampu tidur
   const nx = x - 1.35;
-  box(0.6, 0.6, 0.55, mat(0x5a4636), nx, 0.3, -7.3);
-  box(0.12, 0.3, 0.12, mat(0x333333), nx, 0.75, -7.3);
+  box(0.6, 0.6, 0.55, mat(0x5a4636), nx, 0.3, -15.3);
+  box(0.12, 0.3, 0.12, mat(0x333333), nx, 0.75, -15.3);
   const shade = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.3, 14, 1, true),
     new THREE.MeshStandardMaterial({ color: 0xffd9a0, emissive: 0xffb860, emissiveIntensity: 0.15, side: THREE.DoubleSide }));
-  shade.position.set(nx, 1.02, -7.3); scene.add(shade);
-  const lamp = new THREE.PointLight(0xffb860, 0, 4); lamp.position.set(nx, 1.1, -7.0); scene.add(lamp);
+  shade.position.set(nx, 1.02, -15.3); scene.add(shade);
+  const lamp = new THREE.PointLight(0xffb860, 0, 4); lamp.position.set(nx, 1.1, -15.0); scene.add(lamp);
   beds.push({ blanket, lamp, shade });
 });
-// Lemari pakaian
-const ward = new THREE.Group(); ward.position.set(20.2, 0, 1.2); ward.rotation.y = -Math.PI / 2; scene.add(ward);
-box(2.4, 2.8, 0.9, mat(0x7a5c43), 0, 1.4, 0, ward);
-box(0.03, 2.6, 0.02, mat(0x3a2a1f), 0, 1.4, 0.46, ward);
-box(0.06, 0.4, 0.06, mat(0xd4b06a), -0.15, 1.5, 0.48, ward);
-box(0.06, 0.4, 0.06, mat(0xd4b06a), 0.15, 1.5, 0.48, ward);
-// Karpet & jendela malam
-const rug2 = new THREE.Mesh(new THREE.PlaneGeometry(10, 2.2), mat(0x2c3756));
-rug2.rotation.x = -Math.PI / 2; rug2.position.set(14, 0.01, -3.6); scene.add(rug2);
-const nightWin = box(3, 1.6, 0.05, new THREE.MeshBasicMaterial({ color: 0x1a2a55 }), 19.8, 2.6, -7.82);
-const moon = new THREE.Mesh(new THREE.CircleGeometry(0.28, 20), new THREE.MeshBasicMaterial({ color: 0xfff4c2 }));
-moon.position.set(20.6, 2.95, -7.78); scene.add(moon);
+const ward = new THREE.Group(); ward.position.set(15.4, 0, -10.2); ward.rotation.y = -Math.PI / 2; scene.add(ward);
+box(2.4, 2.4, 0.9, mat(0x7a5c43), 0, 1.2, 0, ward);
+box(0.03, 2.2, 0.02, mat(0x3a2a1f), 0, 1.2, 0.46, ward);
+box(0.06, 0.4, 0.06, mat(0xd4b06a), -0.15, 1.3, 0.48, ward);
+box(0.06, 0.4, 0.06, mat(0xd4b06a), 0.15, 1.3, 0.48, ward);
+const rug2 = new THREE.Mesh(new THREE.PlaneGeometry(10, 2), mat(0x3b4a73));
+rug2.rotation.x = -Math.PI / 2; rug2.position.set(8, 0.01, -11.6); scene.add(rug2);
+box(2.6, 1.3, 0.05, new THREE.MeshBasicMaterial({ color: 0x1a2a55 }), 14, 2.2, -15.84);
+const moon = new THREE.Mesh(new THREE.CircleGeometry(0.22, 20), new THREE.MeshBasicMaterial({ color: 0xfff4c2 }));
+moon.position.set(14.7, 2.5, -15.8); scene.add(moon);
 
 /* =========================================================
- * 6. Karakter agent (bisa jalan, duduk, main game, tidur)
- *    Karakter menghadap +z secara default. Titik pusat = telapak kaki.
+ * 7. PARKIRAN + BENDERA MERAH PUTIH
+ * ========================================================= */
+const sidewalk = new THREE.Mesh(new THREE.PlaneGeometry(34, 1.6), mat(0xc9c2b5));
+sidewalk.rotation.x = -Math.PI / 2; sidewalk.position.set(0, 0.01, 4.95); sidewalk.receiveShadow = true; scene.add(sidewalk);
+const asphalt = new THREE.Mesh(new THREE.PlaneGeometry(40, 13), mat(0x3d4148));
+asphalt.rotation.x = -Math.PI / 2; asphalt.position.set(0, 0.008, 12.2); asphalt.receiveShadow = true; scene.add(asphalt);
+const lineMat = new THREE.MeshBasicMaterial({ color: 0xf1f1f1 });
+// garis parkir mobil (kiri) & motor (kanan)
+for (let k = 0; k < 5; k++) box(0.1, 0.01, 4.6, lineMat, -16 + k * 3.4, 0.02, 14.6).castShadow = false;
+for (let k = 0; k < 8; k++) box(0.06, 0.01, 2.2, lineMat, 5 + k * 1.3, 0.02, 9.6).castShadow = false;
+box(28, 0.01, 0.12, new THREE.MeshBasicMaterial({ color: 0xf2c14e }), 0, 0.02, 18.4).castShadow = false;
+const pTex = textTexture('P', { w: 128, h: 128, color: '#ffffff', bg: '#1f5fbf', font: '900 100px system-ui' });
+const pSign = new THREE.Mesh(new THREE.PlaneGeometry(0.7, 0.7), new THREE.MeshBasicMaterial({ map: pTex }));
+cyl(0.04, 0.04, 2.2, mat(0x777777), -18.6, 1.1, 11.4); pSign.position.set(-18.6, 2.3, 11.43); scene.add(pSign);
+
+function car(x, z, color, plate, rotY = 0) {
+  const g = new THREE.Group(); g.position.set(x, 0, z); g.rotation.y = rotY; scene.add(g);
+  box(1.8, 0.65, 4.0, mat(color, { roughness: .35, metalness: .3 }), 0, 0.6, 0, g);
+  box(1.6, 0.6, 2.1, mat(color, { roughness: .35, metalness: .3 }), 0, 1.2, -0.2, g);
+  box(1.62, 0.45, 1.6, mat(0x1b2633, { roughness: .1, metalness: .5 }), 0, 1.22, -0.2, g);
+  [[-0.85, 1.25], [0.85, 1.25], [-0.85, -1.3], [0.85, -1.3]].forEach(([wx, wz]) => {
+    const w = cyl(0.36, 0.36, 0.28, mat(0x111111), wx, 0.36, wz, g, 18); w.rotation.z = Math.PI / 2;
+  });
+  [-0.55, 0.55].forEach(lx => box(0.35, 0.15, 0.05, new THREE.MeshBasicMaterial({ color: 0xfff6cc }), lx, 0.7, -2.01, g));
+  const plateTex = textTexture(plate, { w: 256, h: 64, color: '#ffffff', bg: '#111111', font: '700 40px monospace' });
+  [[-2.02, Math.PI], [2.02, 0]].forEach(([pz, ry]) => {
+    const pl = new THREE.Mesh(new THREE.PlaneGeometry(0.6, 0.15), new THREE.MeshBasicMaterial({ map: plateTex }));
+    pl.position.set(0, 0.48, pz); pl.rotation.y = ry; g.add(pl);
+  });
+}
+car(-14.3, 14.6, 0xd94c4c, 'B 1945 RI');
+car(-10.9, 14.6, 0xf2f2f2, 'D 1708 AI');
+car(-7.5, 14.6, 0x2f6fd1, 'B 2026 HM');
+
+function motor(x, z, color) {
+  const g = new THREE.Group(); g.position.set(x, 0, z); scene.add(g);
+  [0.62, -0.62].forEach(wz => {
+    const w = new THREE.Mesh(new THREE.TorusGeometry(0.3, 0.09, 8, 18), mat(0x111111));
+    w.rotation.y = Math.PI / 2; w.position.set(0, 0.36, wz); w.castShadow = true; g.add(w);
+  });
+  box(0.32, 0.35, 1.0, mat(color, { roughness: .4 }), 0, 0.62, 0.05, g);
+  box(0.3, 0.12, 0.6, mat(0x1a1a1a), 0, 0.86, 0.25, g);                 // jok
+  box(0.28, 0.5, 0.18, mat(color, { roughness: .4 }), 0, 0.8, -0.55, g);  // tameng depan
+  box(0.7, 0.05, 0.05, mat(0x333333), 0, 1.1, -0.6, g);                   // setang
+  box(0.14, 0.1, 0.05, new THREE.MeshBasicMaterial({ color: 0xfff6cc }), 0, 0.95, -0.66, g);
+}
+[0xd94c4c, 0x222222, 0x2f6fd1, 0xffffff, 0x2fd27a, 0xf2c14e].forEach((c, k) => motor(5.65 + k * 1.3, 9.6, c));
+
+// Tiang & bendera merah putih yang berkibar
+const POLE_X = -1.5, POLE_Z = 8.3, POLE_H = 7;
+box(1.4, 0.3, 1.4, mat(0xbfb8aa), POLE_X, 0.15, POLE_Z);
+box(0.9, 0.25, 0.9, mat(0xd8d1c3), POLE_X, 0.42, POLE_Z);
+cyl(0.06, 0.08, POLE_H, mat(0xdddddd, { metalness: .6, roughness: .3 }), POLE_X, POLE_H / 2 + 0.5, POLE_Z);
+const knobTop = new THREE.Mesh(new THREE.SphereGeometry(0.12, 12, 8), mat(0xd4b06a, { metalness: .7 }));
+knobTop.position.set(POLE_X, POLE_H + 0.55, POLE_Z); scene.add(knobTop);
+const flagTex = canvasTex(300, 200, (c) => { c.fillStyle = '#ce1126'; c.fillRect(0, 0, 300, 100); c.fillStyle = '#ffffff'; c.fillRect(0, 100, 300, 100); });
+const FLAG_W = 2.7, FLAG_H = 1.8;
+const flagGeo = new THREE.PlaneGeometry(FLAG_W, FLAG_H, 24, 10); flagGeo.translate(FLAG_W / 2, 0, 0);
+const flagBase = flagGeo.attributes.position.array.slice();
+const flag = new THREE.Mesh(flagGeo, new THREE.MeshStandardMaterial({ map: flagTex, side: THREE.DoubleSide, roughness: .9 }));
+flag.position.set(POLE_X + 0.07, POLE_H - 0.5, POLE_Z); flag.castShadow = true; scene.add(flag);
+function waveFlag(t) {
+  const pos = flagGeo.attributes.position;
+  for (let k = 0; k < pos.count; k++) {
+    const x = flagBase[k * 3], y = flagBase[k * 3 + 1];
+    const amp = (x / FLAG_W) * 0.28;
+    pos.setZ(k, Math.sin(x * 2.4 - t * 5.5) * amp + Math.sin(y * 1.7 + t * 3) * amp * 0.25);
+    pos.setY(k, y - (x / FLAG_W) * 0.08);
+  }
+  pos.needsUpdate = true; flagGeo.computeVertexNormals();
+}
+// Umbul-umbul merah putih di trotoar
+const pennant = new THREE.ShapeGeometry(new THREE.Shape([new THREE.Vector2(-0.18, 0), new THREE.Vector2(0.18, 0), new THREE.Vector2(0, -0.4)]));
+for (let k = 0; k < 26; k++) {
+  const p = new THREE.Mesh(pennant, new THREE.MeshStandardMaterial({ color: k % 2 ? 0xffffff : 0xce1126, side: THREE.DoubleSide }));
+  p.position.set(-15.5 + k * 1.24, 2.55, 5.6); scene.add(p);
+}
+box(31.5, 0.02, 0.02, mat(0x444444), 0, 2.56, 5.6);
+[-15.8, 15.8].forEach(x => cyl(0.05, 0.05, 2.6, mat(0x777777), x, 1.3, 5.6));
+sign('KANTOR AGENT AI', 9, 3.0, 4.2, '#ce1126', 0, 4.5);
+// pohon
+function tree(x, z) {
+  cyl(0.18, 0.26, 2.2, mat(0x6b4a33), x, 1.1, z);
+  const top = new THREE.Mesh(new THREE.IcosahedronGeometry(1.4, 0), mat(0x3e8f4a, { flatShading: true }));
+  top.position.set(x, 3.1, z); top.castShadow = true; scene.add(top);
+}
+[[-21, 8], [-21, 15], [21, 8], [21, 15], [-21, -4], [21, -4], [-21, -13], [21, -13]].forEach(([x, z]) => tree(x, z));
+
+/* =========================================================
+ * 8. Karakter agent
  * ========================================================= */
 const skin = mat(0xf1c9a5);
 function makeLeg(m) {
@@ -395,14 +625,15 @@ function makeCharacter(hex) {
   const armL = makeArm(mat(color)), armR = makeArm(mat(color));
   armL.position.set(-0.36, 0.76, 0); armR.position.set(0.36, 0.76, 0);
   hips.add(armL, armR);
-  // stik game
   const pad = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.08, 0.2), mat(0x1c1c22));
   pad.position.set(0, 0.42, 0.52); pad.visible = false; hips.add(pad);
   [-0.12, 0.12].forEach(x => { const b = box(0.06, 0.03, 0.06, new THREE.MeshBasicMaterial({ color: x < 0 ? 0xff5c5c : 0x2fd2ff }), x, 0.05, 0, pad); b.castShadow = false; });
-  return { root, hips, legL, legR, body, head, eyes, armL, armR, pad };
+  // gelas teh di tangan kanan (dipakai di pantry)
+  const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.06, 0.15, 12), mat(0xffffff));
+  cup.position.set(0, -0.5, 0.08); cup.visible = false; armR.add(cup);
+  return { root, hips, legL, legR, body, head, eyes, armL, armR, pad, cup };
 }
 
-/* Zzz untuk agent yang tidur */
 const zTex = textTexture('Z', { w: 128, h: 128, color: '#c7d0ff', font: '800 100px system-ui' });
 function makeZzz() {
   const g = new THREE.Group();
@@ -414,46 +645,59 @@ function makeZzz() {
   return { g, zs };
 }
 
-/* ---------- Daftar spot per agent ----------
-   in = jalur dari lorong menuju spot (titik pertama selalu di lorong) */
+/* Spot per agent di tiap ruangan.
+   in = jalur dari HUB ruangan menuju spot (titik pertama = hub). */
 function spotsFor(i) {
-  const dx = deskX[i], sx = seatX[i], bx = bedX[i];
+  const dx = deskX[i], sx = seatX[i], cx = chairX[i], bx = bedX[i];
   return {
-    kerja:  { pose: 'desk', pos: new THREE.Vector3(dx, 0, -0.75), rotY: Math.PI,
-              in: [[dx + 1.25, HALL_Z], [dx + 1.25, -0.75], [dx, -0.75]] },
-    santai: { pose: 'sofa', pos: new THREE.Vector3(sx, 0, SOFA_Z), rotY: Math.PI,
-              in: [[-14 - sofaLen / 2 - 1.1, HALL_Z], [-14 - sofaLen / 2 - 1.1, SOFA_Z - 1.4], [sx, SOFA_Z - 1.4], [sx, SOFA_Z]] },
-    tidur:  { pose: 'bed', pos: new THREE.Vector3(bx, MATTRESS_TOP + 0.28, PILLOW_Z + 1.95), rotY: 0,
-              in: [[bx + 1.3, HALL_Z], [bx + 1.3, -4.2], [bx, -4.2]] },
+    kerja:  { room: 'kerja', pose: 'desk', pos: new THREE.Vector3(dx, 0, -11.75), rotY: Math.PI,
+              in: [HUB.kerja, [dx + 1.25, -8.6], [dx + 1.25, -11.75], [dx, -11.75]] },
+    santai: { room: 'santai', pose: 'sofa', pos: new THREE.Vector3(sx, 0, SOFA_Z), rotY: Math.PI,
+              in: [HUB.santai, [sofaR + 0.8, -2.5], [sx, -2.5], [sx, SOFA_Z]] },
+    pantry: { room: 'pantry', pose: 'eat', pos: new THREE.Vector3(cx, 0, CHAIR_Z), rotY: 0,
+              in: [HUB.pantry, [cx - 0.58, -3.2], [cx - 0.58, CHAIR_Z], [cx, CHAIR_Z]] },
+    tidur:  { room: 'tidur', pose: 'bed', pos: new THREE.Vector3(bx, MATTRESS_TOP + 0.28, PILLOW_Z + 1.95), rotY: 0,
+              in: [HUB.tidur, [bx + 1.3, -8.8], [bx + 1.3, -12.2], [bx, -12.2]] },
   };
+}
+// Rute antar ruangan lewat pintu (BFS)
+function routeRooms(a, b) {
+  const prev = { [a]: null }, q = [a];
+  while (q.length) { const r = q.shift(); if (r === b) break;
+    Object.keys(ADJ[r]).forEach(n => { if (!(n in prev)) { prev[n] = r; q.push(n); } }); }
+  const out = []; for (let r = b; r; r = prev[r]) out.unshift(r); return out;
+}
+function pathVia(fromRoom, spot) {
+  const rooms = routeRooms(fromRoom, spot.room), pts = [];
+  for (let k = 0; k < rooms.length - 1; k++) {
+    const d = DOORS[ADJ[rooms[k]][rooms[k + 1]]];
+    if (k > 0) pts.push(HUB[rooms[k]]);
+    pts.push(d.side[rooms[k]], d.c, d.side[rooms[k + 1]]);
+  }
+  return pts.concat(spot.in);
 }
 
 const agents = {};
 AGENTS.forEach((a, i) => {
   const c = makeCharacter(a.color);
   scene.add(c.root);
-  // lampu status di atas kepala
   const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.12, 14, 10),
     new THREE.MeshStandardMaterial({ color: STATUS_COLOR.idle, emissive: STATUS_COLOR.idle, emissiveIntensity: .9 }));
   scene.add(lamp);
   const ring = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.022, 8, 36), new THREE.MeshBasicMaterial({ color: STATUS_COLOR.idle }));
   scene.add(ring);
-  // label
   const el = document.createElement('div');
   el.className = 'tag';
   el.innerHTML = `<span class="name"><span class="dot"></span>${a.label}</span><span class="st idle">Idle</span>`;
   el.addEventListener('click', () => focusAgent(a.id));
   const label = new CSS2DObject(el); scene.add(label);
   c.body.userData.agentId = a.id; c.head.children[0].userData.agentId = a.id;
-
-  agents[a.id] = {
-    ...c, i, lamp, ring, el, label, zzz: makeZzz(), spots: spotsFor(i),
-    status: null, room: null, path: [], mode: 'sit', spot: null, cheer: 0,
-    phase: Math.random() * 10, headWorld: new THREE.Vector3(),
-  };
+  agents[a.id] = { ...c, i, lamp, ring, el, label, zzz: makeZzz(), spots: spotsFor(i),
+    status: null, room: null, path: [], mode: 'sit', spot: null, arrive: null,
+    phase: Math.random() * 10, headWorld: new THREE.Vector3() };
 });
 
-/* ---------- Pindah ruangan ---------- */
+const V = ([x, z]) => new THREE.Vector3(x, 0, z);
 function placeAt(ag, spot) {
   ag.spot = spot; ag.path = []; ag.mode = spot.pose;
   ag.root.position.copy(spot.pos); ag.root.rotation.set(0, spot.rotY, 0);
@@ -462,37 +706,44 @@ function goTo(ag, room) {
   const target = ag.spots[room];
   if (ag.spot === target) return;
   if (!ag.spot) { placeAt(ag, target); return; }
-  if (ag.mode === 'walk') {   // berubah tujuan di tengah jalan: lewat lorong saja
-    ag.path = [[ag.root.position.x, HALL_Z], ...target.in].map(([x, z]) => new THREE.Vector3(x, 0, z));
-    ag.spot = target; ag.arrive = target; return;
+  let pts;
+  if (ag.mode === 'walk') {
+    const r = roomAt(ag.root.position.x, ag.root.position.z);
+    pts = [HUB[r], ...pathVia(r, target)];
+  } else {
+    pts = [...ag.spot.in].reverse().slice(1).concat(pathVia(ag.spot.room, target));
   }
-  const from = ag.spot;
-  // berdiri dulu di lantai, lalu: keluar ruangan -> lorong -> masuk ruangan tujuan
-  const pts = [...from.in].reverse().slice(1).concat(target.in);
-  ag.path = pts.map(([x, z]) => new THREE.Vector3(x, 0, z));
+  ag.path = pts.map(V);
   ag.root.position.y = 0; ag.root.rotation.set(0, ag.root.rotation.y, 0);
   ag.mode = 'walk'; ag.spot = target; ag.arrive = target;
 }
 
 /* =========================================================
- * 7. Pose & animasi tiap frame
+ * 9. Pose & animasi
  * ========================================================= */
 const WALK_SPEED = 4.2;
+const _d = new THREE.Vector3();
+function sitLegs(ag, seatY) {
+  ag.hips.position.y = seatY;
+  ag.legL.thigh.rotation.x = ag.legR.thigh.rotation.x = -Math.PI / 2;
+  ag.legL.shin.rotation.x = ag.legR.shin.rotation.x = 1.25;
+}
 function animateAgent(ag, t, dt) {
   const p = t + ag.phase;
-  const { hips, legL, legR, armL, armR, head, eyes, pad, body } = ag;
-  pad.visible = false; eyes.scale.y = 1; head.rotation.set(0, 0, 0); body.rotation.set(0, 0, 0); body.scale.setScalar(1);
+  const { hips, legL, legR, armL, armR, head, eyes, pad, cup, body } = ag;
+  pad.visible = false; cup.visible = false; eyes.scale.y = 1;
+  head.rotation.set(0, 0, 0); body.rotation.set(0, 0, 0); body.scale.setScalar(1);
 
   if (ag.mode === 'walk') {
     const next = ag.path[0];
     if (!next) { placeAt(ag, ag.arrive); }
     else {
-      const d = new THREE.Vector3().subVectors(next, ag.root.position); d.y = 0;
-      const dist = d.length(), step = WALK_SPEED * dt;
+      _d.subVectors(next, ag.root.position); _d.y = 0;
+      const dist = _d.length(), step = WALK_SPEED * dt;
       if (dist <= step) { ag.root.position.x = next.x; ag.root.position.z = next.z; ag.path.shift(); }
       else {
-        ag.root.position.addScaledVector(d.normalize(), step);
-        const want = Math.atan2(d.x, d.z);
+        ag.root.position.addScaledVector(_d.normalize(), step);
+        const want = Math.atan2(_d.x, _d.z);
         let diff = want - ag.root.rotation.y; diff = Math.atan2(Math.sin(diff), Math.cos(diff));
         ag.root.rotation.y += diff * Math.min(1, dt * 12);
       }
@@ -500,42 +751,49 @@ function animateAgent(ag, t, dt) {
       const s = Math.sin(p * 11);
       legL.thigh.rotation.x = s * 0.6; legR.thigh.rotation.x = -s * 0.6;
       legL.shin.rotation.x = Math.max(0, -s) * 0.7; legR.shin.rotation.x = Math.max(0, s) * 0.7;
-      armL.rotation.x = -s * 0.5; armR.rotation.x = s * 0.5;
+      armL.rotation.set(-s * 0.5, 0, 0); armR.rotation.set(s * 0.5, 0, 0);
       return;
     }
   }
-
-  // reset rotasi lengan/kaki untuk pose diam
   armL.rotation.set(0, 0, 0); armR.rotation.set(0, 0, 0);
-  if (ag.mode === 'desk' || ag.mode === 'sofa') {
-    hips.position.y = ag.mode === 'desk' ? 0.58 : 0.55;
-    legL.thigh.rotation.x = legR.thigh.rotation.x = -Math.PI / 2;
-    legL.shin.rotation.x = legR.shin.rotation.x = 1.25;
-  }
 
   if (ag.mode === 'desk') {
+    sitLegs(ag, 0.58);
     if (ag.status === 'kerja') {
       armL.rotation.x = -1.25 + Math.sin(p * 18) * 0.12;
       armR.rotation.x = -1.25 + Math.cos(p * 18) * 0.12;
       head.rotation.x = 0.12 + Math.sin(p * 2) * 0.04;
-    } else { // error: kepala menunduk, tangan di kepala
+    } else {                      // error: pegang kepala
       armL.rotation.set(-2.6, 0, 0.5); armR.rotation.set(-2.6, 0, -0.5);
       head.rotation.x = 0.35 + Math.sin(p * 3) * 0.05;
     }
   } else if (ag.mode === 'sofa') {
+    sitLegs(ag, 0.55);
     pad.visible = true;
     const intense = ag.status === 'selesai' ? 1 : 0.6;
     armL.rotation.x = -1.05 + Math.sin(p * 14) * 0.06 * intense;
     armR.rotation.x = -1.05 + Math.cos(p * 16) * 0.06 * intense;
     head.rotation.x = -0.08; head.rotation.y = Math.sin(p * 0.7) * 0.08;
     body.rotation.z = Math.sin(p * 1.3) * 0.06 * intense;
-    // sesekali bersorak (lebih sering kalau baru selesai kerja)
-    const cheerEvery = ag.status === 'selesai' ? 7 : 16;
-    if ((p % cheerEvery) < 1.1) {
-      const k = Math.sin(((p % cheerEvery) / 1.1) * Math.PI);
+    const every = ag.status === 'selesai' ? 7 : 16;
+    if ((p % every) < 1.1) {
+      const k = Math.sin(((p % every) / 1.1) * Math.PI);
       armL.rotation.x = armR.rotation.x = -1.05 - k * 1.8;
       hips.position.y = 0.55 + k * 0.18;
     }
+  } else if (ag.mode === 'eat') {
+    sitLegs(ag, 0.53);
+    cup.visible = true;
+    armL.rotation.x = -1.15 + Math.sin(p * 2) * 0.05;
+    armR.rotation.x = -1.15;
+    head.rotation.y = Math.sin(p * 0.5) * 0.35;           // ngobrol, menoleh ke teman
+    const every = 6, ph = p % every;
+    if (ph < 1.6) {                                         // minum teh
+      const k = Math.sin((ph / 1.6) * Math.PI);
+      armR.rotation.x = -1.15 - k * 1.45; armR.rotation.z = -k * 0.35;
+      head.rotation.x = -k * 0.25; head.rotation.y = 0;
+    }
+    if (ag.status === 'selesai' && (p % 11) < 0.5) hips.position.y = 0.53 + Math.sin((p % 11) / 0.5 * Math.PI) * 0.1;
   } else if (ag.mode === 'bed') {
     ag.root.rotation.set(-Math.PI / 2, 0, 0);
     hips.position.y = 0.76;
@@ -543,13 +801,11 @@ function animateAgent(ag, t, dt) {
     legL.shin.rotation.x = legR.shin.rotation.x = 0;
     armL.rotation.z = 0.15; armR.rotation.z = -0.15;
     eyes.scale.y = 0.15;
-    body.scale.setScalar(1 + Math.sin(p * 1.6) * 0.02); // napas
+    body.scale.setScalar(1 + Math.sin(p * 1.6) * 0.02);
   }
 }
 
-/* =========================================================
- * 8. Layar TV: game sederhana
- * ========================================================= */
+/* Game di TV */
 const game = { bx: 256, by: 144, vx: 230, vy: 150, p1: 144, p2: 144, s1: 0, s2: 0 };
 function drawGame(dt, players, t) {
   const c = gameCanvas.getContext('2d');
@@ -580,29 +836,28 @@ function drawGame(dt, players, t) {
 }
 
 /* =========================================================
- * 9. Data dari api.php
+ * 10. Data dari api.php
  * ========================================================= */
+let lastList = [];
 async function poll() {
   try {
     const res = await fetch('api.php', { cache: 'no-store' });
     if (res.status === 401) { location.reload(); return; }
     const data = await res.json();
     document.getElementById('conn').className = 'dot selesai';
-    applyData(data);
+    lastList = data.agents; applyData(data.agents);
   } catch (e) {
     document.getElementById('conn').className = 'dot error';
   }
 }
-
-function applyData(data) {
+function applyData(list) {
   const counts = { kerja: 0, selesai: 0, idle: 0, error: 0, mati: 0 };
-  data.agents.forEach(a => {
+  list.forEach(a => {
     counts[a.status] = (counts[a.status] || 0) + 1;
     const ag = agents[a.id]; if (!ag) return;
     ag.status = a.status;
-    const room = ROOM_OF[a.status] || 'santai';
-    ag.room = room;
-    goTo(ag, room);
+    ag.room = roomFor(a.status, ag.i);
+    goTo(ag, ag.room);
     const c = STATUS_COLOR[a.status] ?? STATUS_COLOR.idle;
     ag.lamp.material.color.setHex(c); ag.lamp.material.emissive.setHex(c); ag.ring.material.color.setHex(c);
     ag.el.querySelector('.dot').className = 'dot ' + a.status;
@@ -610,11 +865,10 @@ function applyData(data) {
     st.className = 'st ' + a.status; st.textContent = STATUS_LABEL[a.status] || a.status;
   });
   Object.keys(counts).forEach(k => { const el = document.getElementById('c-' + k); if (el) el.textContent = counts[k]; });
-  renderCards(data.agents);
-  drawWallScreen(data.agents);
+  renderCards(list);
+  drawWallScreen(list);
 }
 
-/* Panel kartu */
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 function ago(sec) {
   if (sec == null) return '—';
@@ -635,7 +889,7 @@ function renderCards(list) {
       </div>
       <div class="role">${esc(a.role)}</div>
       ${a.error ? `<div class="row" style="color:var(--error)">${esc(a.error)}</div>` : ''}
-      <div class="row"><span class="k">Lokasi:</span> ${ROOM_LABEL[ROOM_OF[a.status] || 'santai']}</div>
+      <div class="row"><span class="k">Lokasi:</span> ${ROOM_LABEL[agents[a.id]?.room] || '—'}</div>
       <div class="row"><span class="k">Keterangan:</span> ${esc(a.note || '—')}</div>
       <div class="row"><span class="k">Tugas:</span> ${esc(a.task || 'Belum ada tugas')}</div>
       <div class="row"><span class="k">Tool terakhir:</span> ${esc(a.last_tool || '—')}</div>
@@ -659,8 +913,6 @@ function renderCards(list) {
     d.open ? openLogs.add(d.dataset.log) : openLogs.delete(d.dataset.log);
   }));
 }
-
-/* Layar ringkasan di dinding ruang kerja */
 function drawWallScreen(list) {
   const c = wallCanvas.getContext('2d');
   c.fillStyle = '#0b1220'; c.fillRect(0, 0, 1024, 384);
@@ -678,7 +930,7 @@ function drawWallScreen(list) {
 }
 
 /* =========================================================
- * 10. Kamera: lihat ruangan / ikuti agent
+ * 11. Kamera
  * ========================================================= */
 let camTween = null;
 function tweenCam(pos, target) {
@@ -694,7 +946,7 @@ function focusAgent(id) {
   document.querySelectorAll('.card').forEach(c => c.classList.toggle('active', c.dataset.id === activeId));
   if (!activeId) { tweenCam(VIEWS.all.pos, VIEWS.all.target); return; }
   const h = agents[id].headWorld;
-  tweenCam([h.x + 2.5, h.y + 3.2, h.z + 6], [h.x, h.y - 0.5, h.z]);
+  tweenCam([h.x + 2.5, h.y + 3.5, h.z + 6.5], [h.x, h.y - 0.5, h.z]);
   document.querySelector(`.card[data-id="${id}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 const raycaster = new THREE.Raycaster(), pointer = new THREE.Vector2();
@@ -707,10 +959,10 @@ renderer.domElement.addEventListener('click', e => {
 });
 
 /* =========================================================
- * 11. Loop animasi
+ * 12. Loop animasi
  * ========================================================= */
 const clock = new THREE.Clock();
-const tmp = new THREE.Vector3();
+const tmp = new THREE.Vector3(), UP_LIE = new THREE.Vector3(0, 0.75, 0), UP = new THREE.Vector3(0, 0.62, 0), UP_LBL = new THREE.Vector3(0, 0.5, 0);
 function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.05);
@@ -721,39 +973,41 @@ function animate() {
     if (!ag.spot) return;
     animateAgent(ag, t, dt);
     if (ag.mode === 'sofa') players++;
-
     ag.head.getWorldPosition(ag.headWorld);
     const lying = ag.mode === 'bed';
-    tmp.copy(ag.headWorld).add(new THREE.Vector3(0, lying ? 0.75 : 0.62, 0));
-    ag.lamp.position.copy(tmp);
-    ag.ring.position.copy(tmp);
-    ag.label.position.copy(tmp).add(new THREE.Vector3(0, 0.5, 0));
+    tmp.copy(ag.headWorld).add(lying ? UP_LIE : UP);
+    ag.lamp.position.copy(tmp); ag.ring.position.copy(tmp);
+    ag.label.position.copy(tmp).add(UP_LBL);
     const pulse = ag.status === 'kerja';
     ag.ring.visible = pulse || ag.status === 'selesai';
     if (pulse) { ag.ring.rotation.x = t * 3; ag.ring.rotation.y = t * 2; ag.lamp.scale.setScalar(1 + Math.sin(t * 6) * 0.15); }
     else { ag.ring.rotation.set(Math.PI / 2, 0, 0); ag.lamp.scale.setScalar(1); }
-
-    // Zzz
     ag.zzz.g.visible = lying;
     if (lying) {
-      ag.zzz.g.position.copy(ag.headWorld).add(new THREE.Vector3(0.3, 0.3, 0));
+      ag.zzz.g.position.copy(ag.headWorld); ag.zzz.g.position.x += 0.3; ag.zzz.g.position.y += 0.3;
       ag.zzz.zs.forEach((s, k) => {
         const f = ((t * 0.45 + k / 3) % 1);
-        s.position.set(f * 0.5, f * 1.2, 0);
-        s.scale.setScalar(0.18 + f * 0.25);
+        s.position.set(f * 0.5, f * 1.2, 0); s.scale.setScalar(0.18 + f * 0.25);
         s.material.opacity = Math.sin(f * Math.PI);
       });
     }
   });
 
-  // monitor menyala hanya kalau pemiliknya duduk dan kerja
+  // pintu terbuka kalau ada agent di dekatnya
+  doors.forEach(d => {
+    let near = false;
+    Object.values(agents).forEach(ag => {
+      if (ag.mode === 'walk' && Math.hypot(ag.root.position.x - d.center.x, ag.root.position.z - d.center.z) < 2.0) near = true;
+    });
+    d.open += ((near ? 1.45 : 0) - d.open) * Math.min(1, dt * 6);
+    d.pivot.rotation.y = d.open * d.dir;
+  });
+
   AGENTS.forEach((a, i) => {
     const ag = agents[a.id], on = ag.mode === 'desk' && ag.status === 'kerja';
     monitors[i].screen.material.emissiveIntensity = on ? 0.9 + Math.sin(t * 9 + i) * 0.25 : (ag.mode === 'desk' ? 0.3 : 0.04);
     monitors[i].light.intensity = on ? 1.6 : 0;
-    // tempat tidur: selimut menggembung & lampu tidur redup menyala kalau ada yang tidur
-    const sleeping = ag.mode === 'bed';
-    const bed = beds[i];
+    const sleeping = ag.mode === 'bed', bed = beds[i];
     bed.blanket.scale.y += ((sleeping ? 0.7 : 0.12) - bed.blanket.scale.y) * Math.min(1, dt * 4);
     bed.blanket.position.y = 0.62 + bed.blanket.scale.y / 2;
     bed.lamp.intensity = sleeping ? 1.2 : 0;
@@ -761,8 +1015,9 @@ function animate() {
   });
 
   drawGame(dt, players, t);
-  tvLight.intensity = players ? 2.2 + Math.sin(t * 7) * 0.4 : 0.4;
+  tvLight.intensity = players ? 2.2 + Math.sin(t * 7) * 0.4 : 0.3;
   consoleLed.material.color.setHex(players ? 0x2fd2ff : 0x333333);
+  waveFlag(t);
 
   if (camTween) {
     camTween.t = Math.min(1, camTween.t + dt * 1.6);
@@ -771,17 +1026,17 @@ function animate() {
     controls.target.lerpVectors(camTween.fromTarget, camTween.target, e);
     if (camTween.t >= 1) camTween = null;
   } else if (activeId && agents[activeId].mode === 'walk') {
-    // ikuti agent yang sedang berjalan
     const h = agents[activeId].headWorld;
-    controls.target.lerp(new THREE.Vector3(h.x, h.y - 0.5, h.z), 0.08);
+    tmp.set(h.x, h.y - 0.5, h.z); controls.target.lerp(tmp, 0.08);
   }
-
   controls.update();
   renderer.render(scene, camera);
   labelRenderer.render(scene, camera);
 }
 
 setInterval(() => document.getElementById('clock').textContent = new Date().toLocaleTimeString('id-ID'), 1000);
+// cek pergantian Santai <-> Pantry walau data tidak berubah
+setInterval(() => { if (lastList.length) applyData(lastList); }, 15000);
 resize();
 animate();
 poll();
